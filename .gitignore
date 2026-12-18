@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local artifacts
+*.ipa
+!tests/fixtures/**/*.ipa
+*.p12
+*.mobileprovision
+*.log
+/tmp/
+/out/

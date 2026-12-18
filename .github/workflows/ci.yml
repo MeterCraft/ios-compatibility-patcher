@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run test suite (rcodesign integration tests are skipped)
+        run: python -m pytest
+
+      - name: CLI smoke test
+        run: |
+          iospatcher version
+          iospatcher doctor --json > doctor.json
+          python - <<'PY'
+          import json
+          data = json.load(open("doctor.json", encoding="utf-8"))
+          assert data["ok"] is True, data
+          assert data["runtime_dylib"]["present"] is True, data
+          assert data["runtime_dylib"]["archs"] == ["arm64"], data
+          print("doctor OK:", data["runtime_dylib"]["sha256"])
+          PY
+
+  rcodesign-integration:
+    name: rcodesign 0.29.0 integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Download pinned rcodesign release
+        run: |
+          mkdir -p "$RUNNER_TEMP/rcodesign"
+          curl -fsSL -o "$RUNNER_TEMP/rcodesign.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP/rcodesign" --strip-components=1
+          echo "IOSPATCHER_RCODESIGN=$RUNNER_TEMP/rcodesign/rcodesign" >> "$GITHUB_ENV"
+
+      - name: Run tests including rcodesign integration
+        run: python -m pytest
+
+  runtime-tests:
+    name: Runtime C tests and cross-rebuild
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Host C logic tests
+        run: |
+          gcc -std=c99 -Wall -Wextra -Werror -I runtime/src \
+            runtime/tests/test_compat_logic.c runtime/src/compat_logic.c \
+            -o "$RUNNER_TEMP/test_compat_logic"
+          "$RUNNER_TEMP/test_compat_logic"
+
+      - name: Install package, zig and lld
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" ziglang
+          sudo apt-get update
+          sudo apt-get install -y lld
+
+      - name: Cross-build libIOSCompat.dylib and validate its structure
+        run: |
+          ZIG="$(python -c 'import ziglang, pathlib; print(pathlib.Path(ziglang.__file__).parent / "zig")')"
+          LD64_LLD="$(command -v ld64.lld || find /usr -name 'ld64.lld' -type f 2>/dev/null | sort | tail -n1)"
+          if [ -z "$LD64_LLD" ]; then
+            echo "ld64.lld not found" >&2
+            exit 1
+          fi
+          OUT="$RUNNER_TEMP/libIOSCompat.rebuilt.dylib" \
+            ZIG="$ZIG" LD64_LLD="$LD64_LLD" \
+            bash scripts/build_runtime.sh
+          python - "$OUT" <<'PY'
+          import sys
+          from iospatcher.macho import parse_macho
+          data = open(sys.argv[1], "rb").read()
+          m = parse_macho(data)
+          sl = m.slices[0]
+          assert m.archs == ["arm64"], m.archs
+          assert sl.is_64 and sl.filetype_name == "MH_DYLIB"
+          assert sl.id_dylib == "@rpath/libIOSCompat.dylib"
+          assert sl.build_version and sl.build_version.platform == "iOS"
+          assert sl.build_version.to_dict()["minos"] == "12.0"
+          sections = {s.sectname: s for seg in sl.segments for s in seg.sections}
+          assert "__interpose" in sections and "__mod_init_func" in sections
+          print("rebuilt dylib OK:", len(data), "bytes")
+          PY
+
+  fedora-smoke:
+    name: Fedora package smoke test
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Fedora packages
+        run: |
+          dnf install -y python3 python3-pip git gcc
+          python3 --version
+
+      - name: Install, test and run doctor
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -e ".[dev]"
+          /tmp/venv/bin/python -m pytest
+          /tmp/venv/bin/iospatcher doctor --json > /tmp/doctor.json
+          /tmp/venv/bin/python - <<'PY'
+          import json
+          data = json.load(open("/tmp/doctor.json", encoding="utf-8"))
+          assert data["ok"] is True, data
+          print("Fedora doctor OK")
+          PY
+          gcc -std=c99 -Wall -Wextra -Werror -I runtime/src \
+            runtime/tests/test_compat_logic.c runtime/src/compat_logic.c \
+            -o /tmp/test_compat_logic
+          /tmp/test_compat_logic

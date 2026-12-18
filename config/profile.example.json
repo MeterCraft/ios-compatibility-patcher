@@ -1,0 +1,31 @@
+{
+  "device": {
+    "model": "iPhone15,2",
+    "machine": "D73AP",
+    "name": "iPhone 14 Pro"
+  },
+  "ios": {
+    "version": "17.0",
+    "minimumVersion": "15.0",
+    "build": "21A329"
+  },
+  "patches": {
+    "minimumOSVersion": true,
+    "injectCompatibilityLayer": true,
+    "spoofDeviceInformation": true,
+    "spoofSystemVersion": true,
+    "injectIntoExtensions": false,
+    "relaxRequiredDeviceCapabilities": false,
+    "removeSupportedDevices": false
+  },
+  "signing": {
+    "tool": "none",
+    "p12": null,
+    "passwordEnv": "IOSPATCHER_P12_PASSWORD",
+    "provisioningProfile": null,
+    "entitlements": null,
+    "timestampUrl": null,
+    "binary": null,
+    "command": []
+  }
+}
