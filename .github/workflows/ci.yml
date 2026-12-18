@@ -131,8 +131,8 @@ jobs:
             echo "ld64.lld not found" >&2
             exit 1
           fi
-          OUT="$RUNNER_TEMP/libIOSCompat.rebuilt.dylib" \
-            ZIG="$ZIG" LD64_LLD="$LD64_LLD" \
+          OUT="$RUNNER_TEMP/libIOSCompat.rebuilt.dylib"
+          ZIG="$ZIG" LD64_LLD="$LD64_LLD" OUT="$OUT" \
             bash scripts/build_runtime.sh
           python - "$OUT" <<'PY'
           import sys
@@ -145,6 +145,7 @@ jobs:
           assert sl.id_dylib == "@rpath/libIOSCompat.dylib"
           assert sl.build_version and sl.build_version.platform == "iOS"
           assert sl.build_version.to_dict()["minos"] == "12.0"
+          assert b"_dlsym" not in data, "runtime must not import dlsym (interposition recursion)"
           sections = {s.sectname: s for seg in sl.segments for s in seg.sections}
           assert "__interpose" in sections and "__mod_init_func" in sections
           print("rebuilt dylib OK:", len(data), "bytes")
