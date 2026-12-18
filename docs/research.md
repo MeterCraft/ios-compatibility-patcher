@@ -238,8 +238,14 @@ it, the follow-up call would fail or leak the real value. The runtime instead:
 - recognises both the real XNU MIBs listed above (when a caller constructs them directly or
   from a cached MIB) and the synthetic MIB in `sysctl()`.
 
-Calls that are not actively spoofed fall through to the original libSystem functions resolved
-via `dlsym(RTLD_DEFAULT, ...)` / `dlsym(RTLD_NEXT, ...)`.
+Calls that are not actively spoofed do not call `dlsym()`: dyld applies interposing to
+`dlsym()` results too, so `dlsym(RTLD_DEFAULT, "uname")` returns the replacement itself (this
+caused an unbounded recursion on a device running iOS 18.3). Instead the wrappers issue the
+XNU `sysctl` syscall directly and replicate libSystem's user-space `sysctl()`/`uname()` logic.
+A manual load on one physical iPhone XR (iOS 18.3, jailbroken, unsigned install) reproduced
+the recursion with the dlsym-based build and exposed the `ic_uname` → `ic_uname` stack
+overflow in the crash report; the fixed binary imports no `dlsym` symbol and contains the
+direct `svc #0x80` syscall bridge. Broad device testing remains pending.
 
 ### `uname()`
 
@@ -288,6 +294,9 @@ load the dylib and see the real device.
   (dylib type, install name, iOS platform, minos 12.0, system-only dependencies,
   `__interpose` size 64 bytes, `__mod_init_func` 8 bytes, header padding) is parsed and
   asserted by `tests/test_runtime.py`.
-- **It has not been loaded or executed on a physical iPhone.** Runtime behaviour, especially
-  AMFI/dyld interposition policy and app-specific APIs, still needs device testing before it
-  can be considered stable. See [limitations.md](limitations.md).
+- **It has only minimal physical-device exposure.** One manual load on a physical iPhone XR
+  (iOS 18.3, jailbroken, unsigned install) with one app exposed a `dlsym` interposition
+  recursion bug in `ic_uname`, which was fixed by switching pass-through calls to direct
+  `sysctl` syscalls. Broad runtime behaviour, spoofed values, AMFI/dyld interposition policy
+  on stock signed apps, and other OS versions still need device testing before the runtime can
+  be considered stable. See [limitations.md](limitations.md).

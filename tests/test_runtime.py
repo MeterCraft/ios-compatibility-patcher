@@ -71,6 +71,17 @@ def test_bundled_dylib_is_valid_arm64_ios_dylib_with_interpose():
     assert not any(c.cmd == LC_CODE_SIGNATURE for c in sl.commands)
 
 
+def test_bundled_dylib_uses_direct_syscalls_not_dlsym():
+    # dyld applies __DATA,__interpose to dlsym() results, so resolving the
+    # original sysctl/uname functions via dlsym returned the wrappers themselves
+    # and recursed on device. The dylib must not import dlsym.
+    data, _ = prebuilt_dylib_bytes()
+    assert b"_dlsym" not in data
+    source = (ROOT / "runtime" / "src" / "ioscompat.c").read_text(encoding="utf-8")
+    assert "svc #0x80" in source
+    assert "IC_SYS_sysctl 202" in source
+
+
 def test_dylib_override_and_missing_dylib(tmp_path):
     custom = tmp_path / "custom.dylib"
     custom.write_bytes(b"custom bytes")

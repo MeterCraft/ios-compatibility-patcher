@@ -14,7 +14,9 @@ and different iPhone/iPad models by:
 > **Status: alpha, research / sideloading tool.** The Python patcher, archive handling, Mach-O
 > editing, signature inspection, external-signer adapters and validation are covered by an
 > automated test suite on Linux. The runtime dylib is cross-compiled for iOS arm64 and its logic
-> is unit-tested on the host, but it has **not yet been executed on a physical iPhone** (see
+> is unit-tested on the host. It was loaded on one physical iPhone XR (iOS 18.3, jailbroken) as
+> an unsigned install, which exposed and led to a fix for an interposition recursion bug;
+> broad on-device verification on stock iOS is still pending (see
 > [Verified vs. untested](#verified-vs-untested) and [docs/limitations.md](docs/limitations.md)).
 
 ## What this tool is and is not
@@ -46,7 +48,7 @@ The tool does **not** and will not:
 | Mach-O parsing, `LC_LOAD_DYLIB` injection, fat-binary handling, encryption refusal | Implemented, tested against real arm64 Mach-O fixtures |
 | `inspect`, `validate`, offline code-signature and `CodeResources` verification | Implemented, tested with fixtures signed by `rcodesign` 0.29.0 |
 | `rcodesign` signing adapter, `zsign`/`command` adapters, `sign` command | Implemented. Automated tests: `rcodesign` ad-hoc integration with real `rcodesign` 0.29.0, real `zsign` 1.1.3 integration when a `zsign` binary and `openssl` are available (self-signed test CA/profile), and fake-executable tests for `zsign`/`command`. Manual check: `zsign` 1.1.3 signed a patched fixture with a real p12/profile and validated as `cms-self-consistent`; that certificate was revoked, and no trusted/installable signature has been verified |
-| Runtime dylib (`libIOSCompat.dylib`) | Cross-compiled for arm64 iOS (min iOS 12.0); C logic unit-tested on host (121 checks); section layout (`__interpose`, `__mod_init_func`) verified. **Not run on a physical iPhone** |
+| Runtime dylib (`libIOSCompat.dylib`) | Cross-compiled for arm64 iOS (min iOS 12.0); C logic unit-tested on host (121 checks); section layout (`__interpose`, `__mod_init_func`) verified. Loaded once on a physical iPhone XR (iOS 18.3, jailbroken, unsigned install), where a `dlsym` interposition recursion crash in `uname()` was found and replaced with direct `sysctl` syscalls. **Not verified on stock iOS or across device/OS versions** |
 | Actual installation / execution on older iOS hardware | **Not tested / not claimed** |
 
 ## Repository layout

@@ -37,7 +37,10 @@ Implemented and covered by local automated tests:
 
 Not yet done or verified:
 
-- **No physical-device execution of the runtime dylib.**
+- **No physical-device execution on stock/non-jailbroken iOS.** One manual load on a
+  jailbroken iPhone XR (iOS 18.3, unsigned install) exposed a `dlsym` interposition recursion
+  bug in `ic_uname`, now fixed with direct `sysctl` syscalls; the fixed build still needs
+  verification on stock signed apps and across device/OS versions.
 - **No trusted-signing integration test** (no valid Apple certificate available in the dev
   environment). `zsign` 1.1.3 was manually tested with a real but revoked p12/profile, and
   `rcodesign` certificate mode is still only covered with fake executables.

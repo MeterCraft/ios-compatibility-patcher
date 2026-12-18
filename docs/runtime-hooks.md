@@ -10,10 +10,11 @@ It runs inside the normal, non-jailbroken app process: the patcher adds
 load command so dyld loads the dylib at launch. Nothing is installed system-wide and no
 jailbreak is required or supported.
 
-> **Status:** cross-compiled and structurally verified on Linux; logic unit-tested on the host;
-> **not yet executed on a real iPhone.** The Objective-C hooks and the sysctl/uname
-> interposition have important platform caveats (especially dyld's AMFI-controlled
-> `allowInterposing` check). Treat runtime spoofing as experimental. See
+> **Status:** cross-compiled and structurally verified on Linux; logic unit-tested on the host.
+> One manual load on a physical iPhone XR (iOS 18.3, jailbroken/unsigned install) exposed and
+> led to a fix for a `dlsym` interposition recursion bug (now replaced by direct `sysctl`
+> syscalls); broad device testing, spoofed-value verification and the stock-iOS AMFI
+> `allowInterposing` behaviour remain unverified. Treat runtime spoofing as experimental. See
 > [limitations.md](limitations.md).
 
 ## Files added to the IPA
@@ -114,9 +115,21 @@ chained because these methods return configured constants.
 
 The dylib has a 4-entry interposition table (64 bytes in `__DATA,__interpose`): replacements
 `ic_sysctlbyname`, `ic_sysctlnametomib`, `ic_sysctl`, `ic_uname` paired with the libSystem
-symbols `sysctlbyname`, `sysctlnametomib`, `sysctl`, `uname`. When a spoofed field is not
-active or the name is not covered, the wrapper calls the original function obtained through
-`dlsym(RTLD_DEFAULT, ...)` / `dlsym(RTLD_NEXT, ...)`.
+symbols `sysctlbyname`, `sysctlnametomib`, `sysctl`, `uname`.
+
+When a spoofed field is not active or the name is not covered, the wrappers do **not** look up
+the original libSystem functions through `dlsym()`. dyld applies `__DATA,__interpose` to
+`dlsym()` lookups as well, so the first version of this dylib resolved `uname` (and likewise
+`sysctl`/`sysctlbyname`) back to its own replacement and recursed until the stack overflowed on
+a real device. Instead, `runtime/src/ioscompat.c` issues the XNU `sysctl` syscall directly
+(arm64 `svc #0x80`, syscall number 202) through a small raw-syscall bridge and replicates the
+user-space behaviour of libSystem's `sysctl()` (`CTL_USER`, `KERN_EXEC`),
+`sysctlbyname()`/`sysctlnametomib()` (name-to-OID lookup) and `uname()` (five sysctl queries
+plus `version` newline cleanup). No `dlsym` import is needed.
+
+Consequence: pass-through calls bypass other `__DATA,__interpose` replacements (including
+jailbreak tweaks) and libc-level wrappers for `sysctl`/`uname`; they still reach the same
+kernel interfaces with libSystem-compatible argument and error semantics.
 
 | Interface / key | Gated by | Spoofed value |
 | --- | --- | --- |
@@ -150,8 +163,19 @@ Details:
   - Invalid arguments for a spoofed sysctl (null pointers): `EFAULT`/`EINVAL` as appropriate.
 - `sysctlnametomib` with a spoofed name requires a non-NULL `mibp`/`sizep` (`EFAULT`), at least
   two slots (`ENOMEM` otherwise), writes two ints and returns 0.
-- `uname()` first calls the real implementation; a failure is returned unchanged. On success
-  it overwrites only `machine` and/or `release` (fixed 256-byte fields, safely truncated).
+- `sysctl()` pass-through replicates libSystem's user-space handling of `CTL_USER` (POSIX
+  limits) and `KERN_EXEC` (`"/"`), then calls the kernel `sysctl` syscall directly. Other
+  `sysctl` MIBs are forwarded unchanged to the kernel.
+- `sysctlbyname()` pass-through performs the same two-step name-to-OID kernel lookup as
+  libSystem (`{CTL_UNSPEC=0, 3}`), then issues the kernel `sysctl` syscall for the resulting
+  OID.
+- `sysctlnametomib()` pass-through performs the same name-to-OID kernel lookup and preserves
+  libSystem's `sizep` unit conversion between ints and bytes.
+- `uname()` fills the struct with the same five kernel `sysctl` queries libSystem uses
+  (`KERN_OSTYPE`, `KERN_HOSTNAME`, `KERN_OSRELEASE`, `KERN_VERSION`, `HW_MACHINE`) and performs
+  the same newline/tab cleanup in `version`. A failure from any of those queries is returned
+  unchanged (with `errno` from the kernel). On success it overwrites only `machine` and/or
+  `release` (fixed 256-byte fields, safely truncated).
 
 ### Not intercepted (examples)
 
@@ -210,7 +234,8 @@ The checked-in `src/iospatcher/resources/libIOSCompat.dylib` is built from:
 - `runtime/src/compat_logic.{h,c}` — portable, platform-header-free logic (string/version
   validation, sysctl MIB mapping, XNU-compatible output sizing, uname field updates).
 - `runtime/src/ioscompat.c` — platform glue: Objective-C runtime calls via `objc_msgSend`,
-  `dlsym` resolution of the original libSystem functions, interposition table, constructor.
+  direct arm64 syscall bridge for `sysctl`/`sysctlbyname`/`sysctlnametomib`/`uname`
+  pass-through (no `dlsym`), interposition table, constructor.
 - `runtime/stubs/libSystem.tbd`, `runtime/stubs/libobjc.tbd` — minimal TAPI stubs describing
   only the imported symbols; these are link-time declarations, not Apple code.
 

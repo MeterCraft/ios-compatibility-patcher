@@ -13,7 +13,8 @@
  *                       OS product version, optional build and kernel release
  *   uname()             machine (and release when a kernel version is set)
  *
- * Everything else is passed through to the original libSystem functions.
+ * Everything else is passed through to the kernel using the same sysctl
+ * queries libSystem uses.
  * See docs/runtime-hooks.md for the full list of what is and is not
  * intercepted.  This file uses only the public Objective-C runtime C API and
  * libSystem, so it cross-compiles without the Apple SDK.
@@ -36,17 +37,20 @@ extern int strcmp(const char *a, const char *b);
 extern int strncmp(const char *a, const char *b, size_t n);
 extern int dprintf(int fd, const char *format, ...);
 
-/* dlfcn.h: special handles accepted by dlsym() on Darwin. */
-extern void *dlsym(void *handle, const char *symbol);
-#define IC_RTLD_DEFAULT ((void *)-2)
-#define IC_RTLD_NEXT ((void *)-1)
+/* We deliberately do not call dlsym() to find the original sysctl/uname
+ * implementations: dyld applies __DATA,__interpose to dlsym() results too,
+ * so dlsym(RTLD_DEFAULT, "uname") returns our own replacement and recurses.
+ * Instead the wrappers below issue the XNU sysctl syscall directly (same
+ * mechanism libSystem's sysctl()/uname() use) and replicate libSystem's
+ * user-space handling where needed. */
 
 /* errno on Darwin is (*__error()). */
 extern int *__error(void);
 #define IC_ERRNO (*__error())
 #define EPERM 1
-#define EFAULT 14
+#define ENOENT 2
 #define ENOMEM 12
+#define EFAULT 14
 #define EINVAL 22
 #define ENOSYS 78
 
@@ -87,11 +91,6 @@ extern int uname(struct utsname *buf);
 
 static ic_config_t g_cfg;
 static int g_ready = 0;
-
-static int (*real_sysctlbyname)(const char *, void *, size_t *, void *, size_t);
-static int (*real_sysctlnametomib)(const char *, int *, size_t *);
-static int (*real_sysctl)(int *, unsigned int, void *, size_t *, void *, size_t);
-static int (*real_uname)(struct utsname *);
 
 /* NSOperatingSystemVersion layout on 64-bit iOS: three NSInteger (long). */
 typedef struct {
@@ -356,33 +355,132 @@ static int ic_field_is_spoofed(enum ic_field field) {
     return field != IC_FIELD_NONE && ic_field_value(field) != NULL;
 }
 
-/* Resolve the original libSystem functions.  Our replacement functions have
- * distinct names (ic_*), so RTLD_DEFAULT lookups of the original symbol names
- * always find libSystem's implementation and never ourselves. */
-static void *ic_find_real(const char *symbol) {
-    void *ptr = dlsym(IC_RTLD_DEFAULT, symbol);
-    if (ptr == NULL) {
-        ptr = dlsym(IC_RTLD_NEXT, symbol);
+/* ------------------------------------------------------------------------ */
+/* Raw XNU syscall bridge                                                    */
+/* ------------------------------------------------------------------------ */
+
+#define IC_SYS_sysctl 202
+#define IC_CTL_MAXNAME 12
+
+/* Darwin arm64 ABI: syscall number in x16, arguments in x0-x5, svc #0x80.
+ * On error the kernel returns the errno value in x0 and sets the carry flag
+ * (C = 1); libSystem's syscall stubs then set errno and return -1. */
+static long ic_raw_syscall6(long number, long arg0, long arg1, long arg2, long arg3, long arg4,
+                            long arg5) {
+#if defined(__aarch64__)
+    register long x0 __asm__("x0") = arg0;
+    register long x1 __asm__("x1") = arg1;
+    register long x2 __asm__("x2") = arg2;
+    register long x3 __asm__("x3") = arg3;
+    register long x4 __asm__("x4") = arg4;
+    register long x5 __asm__("x5") = arg5;
+    register long x16 __asm__("x16") = number;
+    register long err __asm__("x17");
+    __asm__ volatile("svc #0x80\n\t"
+                     "cset x17, cs"
+                     : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x16),
+                       "=r"(err)
+                     :
+                     : "memory", "cc");
+    if (err != 0) {
+        IC_ERRNO = (int)x0;
+        return -1;
     }
-    return ptr;
+    return x0;
+#else
+    (void)number;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    (void)arg4;
+    (void)arg5;
+    IC_ERRNO = ENOSYS;
+    return -1;
+#endif
 }
 
-static void ic_resolve_real(void) {
-    if (real_sysctlbyname == NULL) {
-        real_sysctlbyname = (int (*)(const char *, void *, size_t *, void *, size_t))
-            ic_find_real("sysctlbyname");
+static int ic_sysctl_kernel(int *name, unsigned int namelen, void *oldp, size_t *oldlenp,
+                            void *newp, size_t newlen) {
+    return (int)ic_raw_syscall6(IC_SYS_sysctl, (long)name, (long)namelen, (long)oldp,
+                                (long)oldlenp, (long)newp, (long)newlen);
+}
+
+/* libSystem's sysctl() handles CTL_USER and KERN_EXEC entirely in user space
+ * and forwards everything else to the kernel syscall.  Replicate that here
+ * without depending on the interposed libSystem entry point. */
+#define IC_CTL_KERN 1
+#define IC_CTL_USER 8
+#define IC_KERN_EXEC 45
+#define IC_USER_CS_PATH 1
+#define IC_PATH_STDPATH "/usr/bin:/bin:/usr/sbin:/sbin"
+
+static int ic_sysctl_user(int *name, unsigned int namelen, void *oldp, size_t *oldlenp,
+                          void *newp, size_t newlen) {
+    (void)newlen;
+    if (newp != NULL) {
+        IC_ERRNO = EPERM;
+        return -1;
     }
-    if (real_sysctl == NULL) {
-        real_sysctl = (int (*)(int *, unsigned int, void *, size_t *, void *, size_t))
-            ic_find_real("sysctl");
+    if (namelen != 2 || name == NULL) {
+        IC_ERRNO = EINVAL;
+        return -1;
     }
-    if (real_sysctlnametomib == NULL) {
-        real_sysctlnametomib = (int (*)(const char *, int *, size_t *))
-            ic_find_real("sysctlnametomib");
+    if (name[1] == IC_USER_CS_PATH) {
+        size_t path_size = sizeof(IC_PATH_STDPATH); /* includes the NUL */
+        if (oldlenp == NULL) {
+            IC_ERRNO = EFAULT;
+            return -1;
+        }
+        if (oldp != NULL && *oldlenp < path_size) {
+            IC_ERRNO = ENOMEM;
+            return -1;
+        }
+        *oldlenp = path_size;
+        if (oldp != NULL) {
+            memcpy(oldp, IC_PATH_STDPATH, path_size);
+        }
+        return 0;
     }
-    if (real_uname == NULL) {
-        real_uname = (int (*)(struct utsname *))ic_find_real("uname");
+    if (oldlenp == NULL) {
+        IC_ERRNO = EFAULT;
+        return -1;
     }
+    if (oldp != NULL && *oldlenp < sizeof(int)) {
+        IC_ERRNO = ENOMEM;
+        return -1;
+    }
+    *oldlenp = sizeof(int);
+    if (oldp == NULL) {
+        return 0;
+    }
+    int value;
+    switch (name[1]) {
+        case 2: value = 99; break;    /* USER_BC_BASE_MAX */
+        case 3: value = 2048; break;  /* USER_BC_DIM_MAX */
+        case 4: value = 99; break;    /* USER_BC_SCALE_MAX */
+        case 5: value = 1000; break;  /* USER_BC_STRING_MAX */
+        case 6: value = 2; break;     /* USER_COLL_WEIGHTS_MAX */
+        case 7: value = 32; break;    /* USER_EXPR_NEST_MAX */
+        case 8: value = 2048; break;  /* USER_LINE_MAX */
+        case 9: value = 255; break;   /* USER_RE_DUP_MAX */
+        case 10: value = 200112; break; /* USER_POSIX2_VERSION */
+        case 11: value = 1; break;    /* USER_POSIX2_C_BIND */
+        case 12: value = 1; break;    /* USER_POSIX2_C_DEV */
+        case 13: value = 1; break;    /* USER_POSIX2_CHAR_TERM */
+        case 14: value = 0; break;    /* USER_POSIX2_FORT_DEV */
+        case 15: value = 1; break;    /* USER_POSIX2_FORT_RUN */
+        case 16: value = 1; break;    /* USER_POSIX2_LOCALEDEF */
+        case 17: value = 1; break;    /* USER_POSIX2_SW_DEV */
+        case 18: value = 1; break;    /* USER_POSIX2_UPE */
+        case 19: value = 20; break;   /* USER_STREAM_MAX (FOPEN_MAX) */
+        case 20: value = 255; break;  /* USER_TZNAME_MAX (NAME_MAX) */
+        default:
+            IC_ERRNO = EINVAL;
+            return -1;
+    }
+    memcpy(oldp, &value, sizeof(value));
+    return 0;
 }
 
 static int ic_emit_spoofed_field(enum ic_field field, const char *label, void *oldp, size_t *oldlenp,
@@ -413,27 +511,63 @@ static int ic_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *
             return ic_emit_spoofed_field(field, name, oldp, oldlenp, newp, newlen);
         }
     }
-    ic_resolve_real();
-    if (real_sysctlbyname == NULL) {
-        IC_ERRNO = ENOSYS;
+    /* Same two-step name-to-OID lookup libSystem's sysctlbyname() performs. */
+    if (name == NULL) {
+        IC_ERRNO = EFAULT;
         return -1;
     }
-    return real_sysctlbyname(name, oldp, oldlenp, newp, newlen);
+    int name2oid_oid[2] = {0, 3};
+    int real_oid[IC_CTL_MAXNAME + 2];
+    size_t oidlen = sizeof(real_oid);
+    if (ic_sysctl_kernel(name2oid_oid, 2, real_oid, &oidlen, (void *)name, strlen(name)) < 0) {
+        return -1;
+    }
+    oidlen /= sizeof(int);
+    if (oidlen == 0 || oidlen > IC_CTL_MAXNAME + 2) {
+        IC_ERRNO = EINVAL;
+        return -1;
+    }
+    return ic_sysctl_kernel(real_oid, (unsigned int)oidlen, oldp, oldlenp, newp, newlen);
 }
 
 static int ic_sysctl(int *name, unsigned int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    if (g_ready && name != NULL) {
+    if (name == NULL) {
+        IC_ERRNO = EFAULT;
+        return -1;
+    }
+    if (g_ready) {
         enum ic_field field = ic_field_from_mib(name, namelen);
         if (ic_field_is_spoofed(field)) {
             return ic_emit_spoofed_field(field, "sysctl(mib)", oldp, oldlenp, newp, newlen);
         }
     }
-    ic_resolve_real();
-    if (real_sysctl == NULL) {
-        IC_ERRNO = ENOSYS;
-        return -1;
+    if (name[0] == IC_CTL_USER) {
+        return ic_sysctl_user(name, namelen, oldp, oldlenp, newp, newlen);
     }
-    return real_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
+    if (namelen == 2 && name[0] == IC_CTL_KERN && name[1] == IC_KERN_EXEC) {
+        if (newp != NULL) {
+            IC_ERRNO = EPERM;
+            return -1;
+        }
+        if (oldp == NULL) {
+            if (oldlenp != NULL) {
+                *oldlenp = 2;
+            }
+            return 0;
+        }
+        if (oldlenp == NULL) {
+            IC_ERRNO = EFAULT;
+            return -1;
+        }
+        if (*oldlenp < 2) {
+            IC_ERRNO = ENOMEM;
+            return -1;
+        }
+        memcpy(oldp, "/", 2);
+        *oldlenp = 2;
+        return 0;
+    }
+    return ic_sysctl_kernel(name, namelen, oldp, oldlenp, newp, newlen);
 }
 
 static int ic_sysctlnametomib(const char *name, int *mibp, size_t *sizep) {
@@ -460,30 +594,87 @@ static int ic_sysctlnametomib(const char *name, int *mibp, size_t *sizep) {
             return 0;
         }
     }
-    ic_resolve_real();
-    if (real_sysctlnametomib == NULL) {
-        IC_ERRNO = ENOSYS;
+    if (name == NULL || sizep == NULL) {
+        IC_ERRNO = EFAULT;
         return -1;
     }
-    return real_sysctlnametomib(name, mibp, sizep);
+    int oid[2] = {0, 3};
+    if (*sizep > ((size_t)-1) / sizeof(int)) {
+        IC_ERRNO = EINVAL;
+        return -1;
+    }
+    *sizep *= sizeof(int);
+    int rc = ic_sysctl_kernel(oid, 2, mibp, sizep, (void *)name, strlen(name));
+    *sizep /= sizeof(int);
+    return rc;
 }
 
 static int ic_uname(struct utsname *buf) {
-    ic_resolve_real();
-    if (real_uname == NULL) {
-        IC_ERRNO = ENOSYS;
+    if (buf == NULL) {
+        IC_ERRNO = EFAULT;
         return -1;
     }
-    int rc = real_uname(buf);
-    if (rc != 0) {
-        return rc;
+    /* Mirror libSystem's uname(): five sysctl queries, newline/tab cleanup in
+     * version, then the device/system spoof is layered on top. */
+    int mib[2];
+    size_t len;
+    char *p;
+    int rval = 0;
+
+    mib[0] = 1; /* CTL_KERN */
+    mib[1] = 1; /* KERN_OSTYPE */
+    len = sizeof(buf->sysname);
+    if (ic_sysctl_kernel(mib, 2, buf->sysname, &len, NULL, 0) == -1) {
+        rval = -1;
     }
-    if (g_ready && buf != NULL) {
+
+    mib[0] = 1;  /* CTL_KERN */
+    mib[1] = 10; /* KERN_HOSTNAME */
+    len = sizeof(buf->nodename);
+    if (ic_sysctl_kernel(mib, 2, buf->nodename, &len, NULL, 0) == -1) {
+        rval = -1;
+    }
+
+    mib[0] = 1; /* CTL_KERN */
+    mib[1] = 2; /* KERN_OSRELEASE */
+    len = sizeof(buf->release);
+    if (ic_sysctl_kernel(mib, 2, buf->release, &len, NULL, 0) == -1) {
+        rval = -1;
+    }
+
+    mib[0] = 1; /* CTL_KERN */
+    mib[1] = 4; /* KERN_VERSION */
+    len = sizeof(buf->version);
+    if (ic_sysctl_kernel(mib, 2, buf->version, &len, NULL, 0) == -1) {
+        rval = -1;
+    } else {
+        if (len > sizeof(buf->version)) {
+            len = sizeof(buf->version);
+        }
+        for (p = buf->version; len--; ++p) {
+            if (*p == '\n' || *p == '\t') {
+                if (len > 1) {
+                    *p = ' ';
+                } else {
+                    *p = '\0';
+                }
+            }
+        }
+    }
+
+    mib[0] = 6; /* CTL_HW */
+    mib[1] = 1; /* HW_MACHINE */
+    len = sizeof(buf->machine);
+    if (ic_sysctl_kernel(mib, 2, buf->machine, &len, NULL, 0) == -1) {
+        rval = -1;
+    }
+
+    if (rval == 0 && g_ready) {
         ic_uname_apply(buf->release, buf->machine, sizeof(buf->machine),
                        g_cfg.spoof_device, g_cfg.spoof_system,
                        g_cfg.device_model, g_cfg.ios_kernel);
     }
-    return 0;
+    return rval;
 }
 
 /* dyld interposition table: { replacement, replacee }. */

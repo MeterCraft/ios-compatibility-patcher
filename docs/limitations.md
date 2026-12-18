@@ -5,10 +5,14 @@ users do not mistake "patched and structurally valid" for "works on a stock iPho
 
 ## Verification gaps
 
-- **The runtime dylib has never been executed on a physical iPhone.** It is cross-compiled for
-  arm64 iOS (min iOS 12.0) and its structure is verified by tests, and its portable logic
-  passes host C unit tests (121 checks). Objective-C hook installation, dyld interposition,
-  config loading via `NSBundle`, and actual app behaviour on iOS remain untested on device.
+- **The runtime dylib has only minimal on-device testing.** It is cross-compiled for arm64 iOS
+  (min iOS 12.0), its structure is verified by tests, and its portable logic passes host C
+  unit tests (121 checks). It was loaded on one physical iPhone XR running iOS 18.3
+  (jailbroken, installed unsigned with AppSync) with one real app; the first build crashed in
+  `ic_uname` because `dlsym()` returned the interposed replacement and recursed, which was
+  fixed by calling the XNU `sysctl` syscall directly. The fixed build has not been broadly
+  verified on stock/non-jailbroken iOS, other apps, or other device/OS versions, and spoofed
+  values returned to apps have not been verified by an automated on-device test.
 - **No installability is verified.** `installable_on_stock_device` is always `null` / "not
   determined". Offline validation cannot check Apple trust evaluation, certificate chains,
   certificate expiry/revocation, provisioning profile signature/validity, App ID/team/device

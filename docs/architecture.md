@@ -231,5 +231,7 @@ details, warnings and errors. `format_inspection` renders a human summary.
 `zsign` integration tests are skipped unless `zsign` (or `IOSPATCHER_ZSIGN`) and `openssl` are
 available; they generate a throwaway self-signed CA/leaf p12 and CMS-wrapped profile at test
 time. Other `zsign` and custom-command tests use fake executables because those tools are not
-bundled. The runtime dylib is cross-compiled and statically inspected; physical-device
-execution remains untested (see [limitations.md](limitations.md)).
+bundled. The runtime dylib is cross-compiled and statically inspected; one manual load on a
+jailbroken iPhone XR (iOS 18.3, unsigned install) exposed a `dlsym` interposition recursion bug
+that was fixed with direct `sysctl` syscalls. Broad physical-device execution, especially on
+stock iOS, remains untested (see [limitations.md](limitations.md)).
