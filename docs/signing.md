@@ -121,9 +121,20 @@ zsign -f -k <p12> -m <provisioningProfile> -o <temp-output-ipa> [-p <password>] 
   real password: the failure formatter replaces the password argument with `***` before
   producing an error message.
 - The input is a private copy of the unsigned patched IPA in the workspace.
-- Real `zsign` is not installed or tested by this project's test suite; the adapter is tested
-  against fake executables that mimic the command line and failure modes. Verify compatibility
-  with the `zsign` version you install.
+- Automated tests exercise the adapter against fake executables that mimic the command line and
+  failure modes. In addition, `zsign` 1.1.3 was run manually on patched fixture IPAs with a real
+  (revoked) p12 certificate and an in-house provisioning profile: both `patch` and `sign`
+  produced IPAs that passed offline validation (`cms-self-consistent`, CodeResources seal
+  matching, profile embedded). That certificate is revoked (Apple OCSP reports `revoked`), so the
+  result was **not installable**; no valid Apple-issued certificate has been tested.
+- `zsign` does not check that the app's bundle identifier matches the provisioning profile's
+  application identifier unless you also pass its `-b` option. `iospatcher` does not pass `-b`
+  and does not rewrite bundle identifiers; instead, validation emits a warning when the
+  embedded profile's application identifier does not match the app bundle ID (an unsigned
+  patched fixture signed with a profile for a different bundle ID triggers this warning).
+  Make the app's bundle ID/entitlements match your profile, or wrap `zsign` with an appropriate
+  command, before expecting a device to accept it.
+- Verify compatibility with the `zsign` version you install; only 1.1.3 has been tried.
 
 ## Custom `command`
 

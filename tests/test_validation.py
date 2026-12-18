@@ -7,6 +7,7 @@ import os
 import plistlib
 import shutil
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -444,6 +445,62 @@ def test_validate_multiple_binaries_and_extension_signing(tmp_path):
     assert val["valid"] is True, val["errors"]
     roles = {b["role"] for b in val["binaries"]}
     assert {"main", "extension", "appclip", "framework", "watch-app", "watch-extension"} <= roles
+
+
+def test_profile_consistency_warnings_unit():
+    from iospatcher.validation import _profile_consistency_warnings
+
+    main = {"signatures": [{"present": True, "valid": True, "code_directory": {"team_id": "ABCDE12345"}}]}
+    ok = {
+        "application_identifier": "ABCDE12345.com.example.fixture",
+        "team_identifier": ["ABCDE12345"],
+        "expired": False,
+    }
+    assert _profile_consistency_warnings(ok, "com.example.fixture", main) == []
+    assert _profile_consistency_warnings({**ok, "application_identifier": "ABCDE12345.com.example.*"}, "com.example.fixture", main) == []
+    assert _profile_consistency_warnings({**ok, "team_identifier": "ABCDE12345"}, "com.example.fixture", main) == []
+    assert _profile_consistency_warnings({"parse_error": "broken"}, "com.example.fixture", main) == []
+    assert _profile_consistency_warnings(None, "com.example.fixture", main) == []
+    assert _profile_consistency_warnings(ok, None, None) == []
+
+    mismatch = _profile_consistency_warnings({**ok, "application_identifier": "ABCDE12345.com.other.app"}, "com.example.fixture", main)
+    assert any("does not match the app bundle identifier" in w for w in mismatch)
+    expired = _profile_consistency_warnings({**ok, "expired": True, "expires": "2020-01-01T00:00:00+00:00"}, "com.example.fixture", main)
+    assert any("provisioning profile is expired" in w for w in expired)
+    team = _profile_consistency_warnings({**ok, "team_identifier": ["ZZZZZ99999"]}, "com.example.fixture", main)
+    assert any("team identifier" in w for w in team)
+    # Ad-hoc signatures have no team id and must not trigger a team warning.
+    adhoc_main = {"signatures": [{"present": True, "valid": True, "code_directory": {"team_id": None}}]}
+    assert _profile_consistency_warnings({**ok, "team_identifier": ["ZZZZZ99999"]}, "com.example.fixture", adhoc_main) == []
+
+
+@requires_rcodesign
+def test_validate_warns_about_provisioning_profile_mismatch(tmp_path):
+    rc = find_rcodesign()
+    assert rc is not None
+    ipa = make_basic_ipa(tmp_path, "basic.ipa")
+    signed = tmp_path / "signed.ipa"
+    patch_ipa(ipa, signed, make_profile(tool="rcodesign", binary=rc))
+    entries = zip_entries(signed)
+    prof = {
+        "Name": "Test Profile",
+        "TeamIdentifier": ["ABCDE12345"],
+        "ExpirationDate": datetime(2030, 1, 1, tzinfo=timezone.utc),
+        "Entitlements": {"application-identifier": "ABCDE12345.com.other.app", "get-task-allow": False},
+    }
+    entries[f"{MAIN}/embedded.mobileprovision"] = plistlib.dumps(prof)
+    with_profile = write_ipa(tmp_path / "with-profile.ipa", list(entries.items()))
+    val = validate_ipa(with_profile)
+    assert val["valid"] is True, val["errors"]
+    assert val["provisioning_profile"]["application_identifier"] == "ABCDE12345.com.other.app"
+    assert any("does not match the app bundle identifier" in w for w in val["warnings"])
+
+    prof["Entitlements"]["application-identifier"] = "ABCDE12345.com.example.fixture"
+    entries[f"{MAIN}/embedded.mobileprovision"] = plistlib.dumps(prof)
+    matching = write_ipa(tmp_path / "matching-profile.ipa", list(entries.items()))
+    val2 = validate_ipa(matching)
+    assert val2["valid"] is True, val2["errors"]
+    assert not any("does not match the app bundle identifier" in w for w in val2["warnings"])
 
 
 def test_format_validation_variants():

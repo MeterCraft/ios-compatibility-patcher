@@ -104,20 +104,35 @@ users do not mistake "patched and structurally valid" for "works on a stock iPho
   covered with a fake executable, but no real developer certificate was available in this
   environment to test a trusted signing run. Timestamp server network behaviour was not
   tested.
-- **`zsign` adapter tested only with fake scripts.** Real `zsign` binary/version compatibility
-  is unverified. `zsign` requires the password on its command line (redacted in errors/logs by
-  this tool, but visible in the process list while `zsign` runs); use `rcodesign`'s password
-  file or a wrapper with care if process-list exposure matters.
+- **`zsign` tested manually with 1.1.3 only, using a revoked certificate.** Real `zsign` 1.1.3
+  signed patched fixture IPAs with a real p12/profile via `patch` and `sign`; offline validation
+  passed (`cms-self-consistent`, CodeResources seal, profile embedded). The certificate used
+  was revoked (confirmed by Apple OCSP), so that output is not installable, and no test exists
+  with a valid certificate or on-device installation. Automated tests still use fake scripts
+  for `zsign`, and other `zsign` versions are unverified. `zsign` requires the password on its
+  command line (redacted in errors/logs by this tool, but visible in the process list while
+  `zsign` runs); use `rcodesign`'s password file or a wrapper with care if process-list exposure
+  matters.
+- **`zsign` does not match bundle IDs.** Unlike `rcodesign`/`xcodebuild`, our `zsign` invocation
+  signs the app as-is and does not rewrite its bundle identifier to match the provisioning
+  profile. A fixture signed with a profile for a different app ID therefore still validates
+  structurally (with a profile/bundle mismatch warning), but stock iOS will reject the
+  mismatched profile/app ID combination.
 - **Custom `command` runs without a shell**, directly as argv, with a 1800 s timeout. It must
   produce a ZIP IPA with `Payload/`. Placeholders not supported in a given integration must be
   wrapped in your own script.
-- **Provisioning profile handling is minimal.** `rcodesign` mode copies
+- **Provisioning profile handling is informational only.** `rcodesign` mode copies
   `signing.provisioningProfile` to `embedded.mobileprovision`; `zsign` receives the profile on
-  its command line. The tool does not verify that the profile matches the certificate, bundle
-  identifier, entitlements or target device and does not generate entitlements.
+  its command line. The tool does not verify that the profile matches the certificate,
+  entitlements or target device, and does not generate or modify profiles or entitlements. It
+  only warns when the embedded profile is expired, its application identifier does not match
+  the app bundle identifier (wildcard `*` suffixes are recognised), or its team identifier
+  differs from the main executable's code-signature team ID. These warnings do not make
+  `valid` false.
 - **Offline signature verification is not trust verification.** See [usage.md](usage.md) and
-  [research.md](research.md): the CMS blob is not parsed/cryptographically verified, and
-  certificate/profile trust is never checked. Tamper detection covers code pages, Info.plist
+  [research.md](research.md): the CMS blob is not parsed/cryptographically verified, certificate
+  revocation/expiry is not checked (a revoked or expired certificate still yields
+  `cms-self-consistent`), and certificate/profile trust is never checked. Tamper detection covers code pages, Info.plist
   special slot, resource seal and CodeResources file hashes for checked files; it is not a
   complete reimplementation of Apple's resource envelope rules (some entries, nested code
   cdhash checks and rule-based exclusions are reported as not hash-checked/unrecognised

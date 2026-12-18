@@ -376,12 +376,18 @@ Human-readable `format_validation` prints one of:
 
 Important caveats:
 
-- Offline verification cannot check Apple's signature trust, certificate chain/expiry,
+- Offline verification cannot check Apple's signature trust, certificate chain/expiry/revocation,
   provisioning-profile/device matching, App Store server checks or installation results.
   `cms-self-consistent` only means a non-empty CMS blob is present and the offline
   CodeDirectory/CodeResources hash checks passed. The CMS signature, certificate chain and
   provisioning profile signature are **not** validated — it does **not** mean Apple or iOS
-  will accept the signature.
+  will accept the signature. A revoked or expired certificate still validates as
+  `cms-self-consistent`.
+- Profile consistency checks are warning-only: an expired embedded profile, an
+  `application-identifier` that does not match the app bundle identifier (wildcard `*` suffixes
+  are handled), or a team-ID mismatch between profile and main code signature add warnings but
+  do not fail validation. Profile signature, certificate-to-profile binding, entitlements and
+  UDID/device eligibility are not verified.
 - `ad-hoc` is explicitly flagged as NOT installable on a stock device.
 - An **unsigned input IPA** (never signed) is structurally valid and its signature state is
   `unsigned`; that is not an error, but a warning says it is not installable until signed.

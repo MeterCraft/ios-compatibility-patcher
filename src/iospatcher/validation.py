@@ -25,6 +25,53 @@ from .util import sha256_file
 _SIGNED_KINDS = ("main", "extension", "appclip")
 
 
+def _profile_consistency_warnings(
+    profile: dict[str, Any] | None,
+    bundle_id: str | None,
+    main_entry: dict[str, Any] | None,
+) -> list[str]:
+    """Non-blocking warnings about obvious profile/bundle/team mismatches.
+
+    Offline inspection cannot prove that iOS will accept a profile; these checks only catch
+    clear mismatches between the embedded profile metadata, the app's bundle identifier and
+    the main executable's code-signature team identifier.
+    """
+    warnings: list[str] = []
+    if not isinstance(profile, dict) or profile.get("parse_error"):
+        return warnings
+    if profile.get("expired") is True:
+        expires = profile.get("expires")
+        warnings.append(
+            "embedded provisioning profile is expired"
+            + (f" (expired at {expires})" if expires else "")
+            + "; stock iOS will reject it — obtain a current profile from your developer account"
+        )
+    app_id = profile.get("application_identifier")
+    if isinstance(app_id, str) and bundle_id and "." in app_id:
+        # App IDs have the form "<TeamID>.<bundle-id>", where the bundle id may end in "*".
+        pattern = app_id.split(".", 1)[1]
+        matches = bundle_id.startswith(pattern[:-1]) if pattern.endswith("*") else bundle_id == pattern
+        if not matches:
+            warnings.append(
+                f"embedded provisioning profile application-identifier {app_id!r} does not match "
+                f"the app bundle identifier {bundle_id!r}; stock iOS will reject the app unless the "
+                "profile, bundle identifier and entitlements match"
+            )
+    teams = profile.get("team_identifier")
+    if isinstance(teams, str):
+        teams = [teams]
+    if isinstance(teams, list) and teams and main_entry:
+        for sig in main_entry.get("signatures", []):
+            team_id = (sig.get("code_directory") or {}).get("team_id")
+            if sig.get("present") and sig.get("valid") and team_id and team_id not in teams:
+                warnings.append(
+                    f"code-signature team identifier {team_id!r} does not match the embedded "
+                    f"provisioning profile team identifier(s) {teams!r}"
+                )
+                break
+    return warnings
+
+
 def validate_ipa(path: str | os.PathLike[str], *, verify_crc: bool = True) -> dict[str, Any]:
     """Validate an IPA and return a JSON-friendly report."""
     errors: list[str] = []
@@ -199,6 +246,14 @@ def validate_ipa(path: str | os.PathLike[str], *, verify_crc: bool = True) -> di
                         "signed bundle has no embedded.mobileprovision; stock iOS installation "
                         "normally requires a provisioning profile matching the certificate"
                     )
+
+    profile_info = info.get("provisioning_profile")
+    if isinstance(profile_info, dict):
+        warnings.extend(
+            _profile_consistency_warnings(
+                profile_info, (info.get("app") or {}).get("bundle_identifier"), main_entry
+            )
+        )
 
     if main_has_signature and not main_signed_valid and not signature_errors:
         # Defensive: a stale signature should always have produced an error above.

@@ -45,7 +45,7 @@ The tool does **not** and will not:
 | Config validation, plist patching, IPA safety checks, deterministic repacking | Implemented, automated tests |
 | Mach-O parsing, `LC_LOAD_DYLIB` injection, fat-binary handling, encryption refusal | Implemented, tested against real arm64 Mach-O fixtures |
 | `inspect`, `validate`, offline code-signature and `CodeResources` verification | Implemented, tested with fixtures signed by `rcodesign` 0.29.0 |
-| `rcodesign` signing adapter, `zsign`/`command` adapters, `sign` command | Implemented; `rcodesign` ad-hoc integration tested with a real `rcodesign` 0.29.0 (p12 certificate path not run with a real certificate); `zsign` and custom commands tested with fake executables |
+| `rcodesign` signing adapter, `zsign`/`command` adapters, `sign` command | Implemented. Automated tests: `rcodesign` ad-hoc integration with real `rcodesign` 0.29.0 and fake-executable tests for `zsign`/`command`. Manual check: `zsign` 1.1.3 signed a patched fixture with a real p12/profile and validated as `cms-self-consistent`; that certificate was revoked, and no trusted/installable signature has been verified |
 | Runtime dylib (`libIOSCompat.dylib`) | Cross-compiled for arm64 iOS (min iOS 12.0); C logic unit-tested on host (121 checks); section layout (`__interpose`, `__mod_init_func`) verified. **Not run on a physical iPhone** |
 | Actual installation / execution on older iOS hardware | **Not tested / not claimed** |
 
@@ -317,9 +317,12 @@ The patcher does not implement Apple code signing. Configure `signing.tool`:
   `{provisioningProfile}`, `{entitlements}` substitutions.
 
 An ad-hoc signature is only a local hash seal and is **not** installable on stock iOS. Even a
-real certificate does not guarantee installation: certificate validity, provisioning profile app
-ID / device UDID / entitlements and Apple's trust evaluation must be correct. Post-signing
-validation here checks archive structure, Mach-O wiring and offline hash consistency only.
+real certificate does not guarantee installation: certificate validity/revocation, provisioning
+profile expiry, app ID / team / device UDID / entitlement matching and Apple's trust evaluation
+must be correct. Post-signing validation here checks archive structure, Mach-O wiring and
+offline hash consistency, and warns about obvious profile problems (expired profile, profile
+app ID not matching the bundle identifier, team ID mismatch); it does not validate
+certificates or profiles cryptographically and never declares an IPA installable.
 
 Details, templates and caveats: [docs/signing.md](docs/signing.md).
 
@@ -337,6 +340,10 @@ IPAs on the fly; they cover config validation, plist patching, Mach-O injection,
 deterministic repacking, end-to-end patch runs, inspection/validation, signature verification,
 CLI exit codes/JSON purity and the rcodesign/zsign/command signing adapters. `rcodesign`
 integration tests run only when `IOSPATCHER_RCODESIGN` (or `rcodesign` in `PATH`) is available.
+`zsign` is exercised in the automated suite through fake executables; it was also run manually
+with `zsign` 1.1.3 against a patched fixture using a real (revoked) p12 and provisioning
+profile, producing a structurally valid, `cms-self-consistent` IPA. No trusted certificate was
+available, so a real installable signature remains untested.
 
 ## Documentation
 
