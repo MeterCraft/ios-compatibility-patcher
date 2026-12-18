@@ -277,8 +277,9 @@ load the dylib and see the real device.
 ## 5. Verification status
 
 - The parser, Mach-O injector, ZIP handling, validation, CLI and signing adapters are covered
-  by automated Python tests on Linux using real arm64 Mach-O fixtures, `rcodesign` 0.29.0 and
-  fake `zsign`/`command` scripts. The `zsign` adapter was additionally run manually with real
+  by automated Python tests on Linux using real arm64 Mach-O fixtures, `rcodesign` 0.29.0,
+  fake `zsign`/`command` scripts and optional real-`zsign` integration tests with generated
+  self-signed test credentials. The `zsign` adapter was additionally run manually with real
   `zsign` 1.1.3 and a real (revoked) p12 + in-house provisioning profile; offline validation
   passed and the profile/bundle mismatch was reported as a warning.
 - `compat_logic.c` is compiled for the host with `-Wall -Wextra -Werror` and exercised by

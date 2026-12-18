@@ -22,7 +22,7 @@ validation states, signing workflows and troubleshooting. For a short overview s
 ```bash
 sudo dnf install python3 python3-pip git
 
-git clone <repository-url> ios-compatibility-patcher
+git clone https://github.com/MeterCraft/ios-compatibility-patcher.git
 cd ios-compatibility-patcher
 
 python3 -m venv .venv
@@ -48,6 +48,27 @@ The optional `rcodesign` integration tests run only when `IOSPATCHER_RCODESIGN` 
 ```bash
 IOSPATCHER_RCODESIGN=/path/to/rcodesign .venv/bin/python -m pytest
 ```
+
+The optional real-`zsign` integration tests run when `zsign` is in `PATH` or
+`IOSPATCHER_ZSIGN` points at a `zsign` binary, and `openssl` is installed (they generate a
+throwaway self-signed CA/leaf p12 and CMS-wrapped test profile; no real credentials needed):
+
+```bash
+IOSPATCHER_ZSIGN=/path/to/zsign .venv/bin/python -m pytest
+```
+
+Installing `zsign` 1.1.3 on Linux x86-64 (pinned release, checksum verified):
+
+```bash
+curl -fL -o /tmp/zsign.tar.gz \
+  https://github.com/zhlynn/zsign/releases/download/v1.1.3/zsign-linux-x86_64.tar.gz
+echo "e384af9432a86d72262436f6df32c39d4193a31fcde5349f1ac6c3c293c8b8b2  /tmp/zsign.tar.gz" | sha256sum -c -
+mkdir -p ~/.local/bin && tar -xzf /tmp/zsign.tar.gz -C ~/.local/bin && chmod +x ~/.local/bin/zsign
+~/.local/bin/zsign -v
+```
+
+If `~/.local/bin` is not on `PATH`, set `signing.binary` to the full path or ensure your
+`PATH` includes it (`iospatcher doctor` prints the path it finds).
 
 ### Rebuilding the runtime dylib (optional)
 

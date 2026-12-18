@@ -217,7 +217,8 @@ details, warnings and errors. `format_inspection` renders a human summary.
 - `tests/test_codesign.py` — offline signature parsing/verification, `rcodesign` integration
   and synthetic `CodeResources` edge cases.
 - `tests/test_signer.py` — signer decision matrix, preflight, rcodesign/zsign/command adapters
-  (fake scripts), failures/cleanup, `sign` command.
+  (fake scripts), failures/cleanup, `sign` command, optional real-`zsign` integration tests
+  (generated self-signed CA/leaf p12 + CMS-wrapped profile, skipped without `zsign`/`openssl`).
 - `tests/test_runtime.py` — bundled dylib structure and arm64 iOS properties, config
   generation/validation, load paths.
 - `tests/test_cli.py` — CLI commands, exit codes, JSON purity, config edit/init, error paths.
@@ -226,7 +227,9 @@ details, warnings and errors. `format_inspection` renders a human summary.
 - Fixture binaries `tests/fixtures/bin/FixtureApp` and `FixtureExt` are real minimal arm64
   Mach-O iOS executables used to exercise parsing, injection and signing.
 
-`rcodesign` integration tests are skipped when no `rcodesign` binary is available. `zsign` and
-custom commands are exercised with fake scripts because those tools are not bundled. The
-runtime dylib is cross-compiled and statically inspected; physical-device execution remains
-untested (see [limitations.md](limitations.md)).
+`rcodesign` integration tests are skipped when no `rcodesign` binary is available. Real
+`zsign` integration tests are skipped unless `zsign` (or `IOSPATCHER_ZSIGN`) and `openssl` are
+available; they generate a throwaway self-signed CA/leaf p12 and CMS-wrapped profile at test
+time. Other `zsign` and custom-command tests use fake executables because those tools are not
+bundled. The runtime dylib is cross-compiled and statically inspected; physical-device
+execution remains untested (see [limitations.md](limitations.md)).

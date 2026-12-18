@@ -23,9 +23,10 @@ Implemented and covered by local automated tests:
   `sysctlnametomib`, `sysctl`, `uname`, logging switch, C logic host tests (121 checks),
   cross-compile script with zig + ld64.lld.
 - External signing adapters: `rcodesign` (bundle-then-repack; ad-hoc tested with rcodesign
-  0.29.0), `zsign` (automated tests with fake scripts; manually exercised with real `zsign`
-  1.1.3 and a revoked p12/profile), custom `command` (tested); preflight, cleanup,
-  post-sign validation, `--keep-unsigned`, `sign` command.
+  0.29.0), `zsign` (fake-script tests, optional real `zsign` 1.1.3 integration tests with
+  generated self-signed test credentials, manually exercised with real `zsign` 1.1.3 and a
+  revoked p12/profile), custom `command` (tested); preflight, cleanup, post-sign validation,
+  `--keep-unsigned`, `sign` command.
 - Inspection and validation: bundle/binary/Mach-O overview, offline signature parse and
   code-page hash checks, CodeResources seal checks, provisioning-profile summary, profile
   consistency warnings (expired, app-ID/bundle mismatch, team mismatch), structural vs.
@@ -41,8 +42,9 @@ Not yet done or verified:
   environment). `zsign` 1.1.3 was manually tested with a real but revoked p12/profile, and
   `rcodesign` certificate mode is still only covered with fake executables.
 - The CI workflow (`.github/workflows/ci.yml`) covers Python tests, pinned `rcodesign`
-  integration, host C tests, runtime cross-rebuild validation and a Fedora container smoke
-  test; it has not yet been executed on GitHub Actions from this workspace.
+  integration, pinned `zsign` 1.1.3 integration, host C tests, runtime cross-rebuild
+  validation and a Fedora container smoke test; it has not yet been executed on GitHub Actions
+  from this workspace.
 
 ## High priority: on-device verification
 

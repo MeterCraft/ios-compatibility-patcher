@@ -122,11 +122,14 @@ zsign -f -k <p12> -m <provisioningProfile> -o <temp-output-ipa> [-p <password>] 
   producing an error message.
 - The input is a private copy of the unsigned patched IPA in the workspace.
 - Automated tests exercise the adapter against fake executables that mimic the command line and
-  failure modes. In addition, `zsign` 1.1.3 was run manually on patched fixture IPAs with a real
-  (revoked) p12 certificate and an in-house provisioning profile: both `patch` and `sign`
-  produced IPAs that passed offline validation (`cms-self-consistent`, CodeResources seal
-  matching, profile embedded). That certificate is revoked (Apple OCSP reports `revoked`), so the
-  result was **not installable**; no valid Apple-issued certificate has been tested.
+  failure modes, plus real-`zsign` integration tests (skipped unless `zsign` is in `PATH` or
+  `IOSPATCHER_ZSIGN` is set and `openssl` is available) that generate a throwaway self-signed
+  CA/leaf p12 and CMS-wrapped profile at test time. In addition, `zsign` 1.1.3 was run manually
+  on patched fixture IPAs with a real (revoked) p12 certificate and an in-house provisioning
+  profile: both `patch` and `sign` produced IPAs that passed offline validation
+  (`cms-self-consistent`, CodeResources seal matching, profile embedded). That certificate is
+  revoked (Apple OCSP reports `revoked`), so the result was **not installable**; no valid
+  Apple-issued certificate has been tested.
 - `zsign` does not check that the app's bundle identifier matches the provisioning profile's
   application identifier unless you also pass its `-b` option. `iospatcher` does not pass `-b`
   and does not rewrite bundle identifiers; instead, validation emits a warning when the

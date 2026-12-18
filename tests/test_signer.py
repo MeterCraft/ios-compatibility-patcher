@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 import stat
 import subprocess
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -43,6 +45,87 @@ def find_rcodesign() -> str | None:
 
 
 requires_rcodesign = pytest.mark.skipif(find_rcodesign() is None, reason="rcodesign not available")
+
+
+def find_zsign() -> str | None:
+    cand = os.environ.get("IOSPATCHER_ZSIGN") or shutil.which("zsign")
+    if cand and Path(cand).is_file() and os.access(cand, os.X_OK):
+        return cand
+    return None
+
+
+requires_zsign = pytest.mark.skipif(
+    find_zsign() is None or shutil.which("openssl") is None,
+    reason="zsign or openssl not available",
+)
+
+
+def make_self_signed_p12_and_profile(
+    tmp_path: Path,
+    *,
+    bundle_id: str = "com.example.fixture",
+    app_id_bundle: str | None = None,
+    team: str = "TEAM123456",
+    password: str = "testpass",
+) -> tuple[Path, Path, str]:
+    """Generate a throwaway CA/leaf p12 and CMS-wrapped provisioning profile.
+
+    The certificate is self-signed by a test root, so it is only useful for exercising
+    zsign's signing mechanics and our offline validation; it can never be trusted by iOS.
+    """
+    def openssl(*args: str) -> None:
+        subprocess.run(["openssl", *args], check=True, capture_output=True, timeout=60)
+
+    ca_key, ca = tmp_path / "test-ca.key", tmp_path / "test-ca.pem"
+    leaf_key, leaf_csr, leaf = tmp_path / "test-leaf.key", tmp_path / "test-leaf.csr", tmp_path / "test-leaf.pem"
+    ext = tmp_path / "test-leaf.ext"
+    openssl(
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(ca_key), "-out", str(ca),
+        "-days", "3650", "-subj", "/CN=IOSPatcher Test Root CA/O=Test Org/C=US",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+    )
+    openssl(
+        "req", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(leaf_key), "-out", str(leaf_csr),
+        "-subj", f"/UID={team}/CN=iPhone Distribution: Test Signer/OU={team}/O=Test Org/C=US",
+    )
+    ext.write_text(
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature\n"
+        "extendedKeyUsage=codeSigning\n",
+        encoding="utf-8",
+    )
+    openssl(
+        "x509", "-req", "-in", str(leaf_csr), "-CA", str(ca), "-CAkey", str(ca_key),
+        "-CAcreateserial", "-out", str(leaf), "-days", "3650", "-extfile", str(ext),
+    )
+    p12 = tmp_path / "test-cert.p12"
+    openssl(
+        "pkcs12", "-export", "-out", str(p12), "-inkey", str(leaf_key), "-in", str(leaf),
+        "-certfile", str(ca), "-passout", f"pass:{password}",
+    )
+    prof_plist = {
+        "Name": "IOSPatcher Test Profile",
+        "UUID": "11111111-2222-3333-4444-555555555555",
+        "TeamIdentifier": [team],
+        "TeamName": "Test Org",
+        "ExpirationDate": datetime(2035, 1, 1, tzinfo=timezone.utc),
+        "Entitlements": {
+            "application-identifier": f"{team}.{app_id_bundle or bundle_id}",
+            "com.apple.developer.team-identifier": team,
+            "get-task-allow": False,
+        },
+    }
+    profile_plist = tmp_path / "test-profile.plist"
+    profile_plist.write_bytes(plistlib.dumps(prof_plist))
+    mobileprovision = tmp_path / "test.mobileprovision"
+    openssl(
+        "cms", "-sign", "-in", str(profile_plist), "-signer", str(leaf), "-inkey", str(leaf_key),
+        "-certfile", str(ca), "-outform", "DER", "-nodetach", "-binary", "-out", str(mobileprovision),
+    )
+    return p12, mobileprovision, password
 
 
 def make_profile(**overrides):
@@ -606,3 +689,88 @@ def test_cli_sign_command_with_fake_command_signer(tmp_path):
     assert res3.returncode == 1
     assert "signing.tool is 'none'" in res3.stderr
     assert not (tmp_path / "nope.ipa").exists()
+
+
+# ---------------------------------------------------------------------------
+# Real zsign integration (skipped unless a zsign binary and openssl are available)
+# ---------------------------------------------------------------------------
+
+
+@requires_zsign
+def test_real_zsign_patch_integration(tmp_path, monkeypatch):
+    zsign = find_zsign()
+    assert zsign is not None
+    ipa = make_basic_ipa(tmp_path, "basic.ipa")
+    sign_dir = tmp_path / "cert"
+    sign_dir.mkdir()
+    p12, mobileprovision, password = make_self_signed_p12_and_profile(sign_dir)
+    monkeypatch.setenv("IOP_TEST_ZSIGN_PASSWORD", password)
+    profile = make_profile(
+        signing={
+            "tool": "zsign",
+            "binary": str(zsign),
+            "p12": str(p12),
+            "provisioningProfile": str(mobileprovision),
+            "passwordEnv": "IOP_TEST_ZSIGN_PASSWORD",
+        }
+    )
+    out = tmp_path / "patched.ipa"
+    report_path = tmp_path / "report.json"
+    report = patch_ipa(ipa, out, profile, report_path=report_path)
+    assert report["ok"] is True
+    assert report["signing"]["tool"] == "zsign" and report["signing"]["applied"] is True
+    assert report["signing"]["adhoc"] is False
+    assert report["output"]["unsigned"] is False
+    assert report["output"]["signature_state"] == "cms-self-consistent"
+    assert report["output"]["installable_on_stock_device"] is None
+    raw_report = report_path.read_text(encoding="utf-8")
+    assert password not in raw_report
+    assert all(password not in line for line in report["log"])
+
+    entries = zip_entries(out)
+    assert f"{MAIN}/Frameworks/libIOSCompat.dylib" in entries
+    assert f"{MAIN}/embedded.mobileprovision" in entries
+    val = validate_ipa(out)
+    assert val["valid"] is True, val["errors"]
+    assert val["signature_state"] == "cms-self-consistent"
+    assert val["provisioning_profile"]["application_identifier"] == "TEAM123456.com.example.fixture"
+    assert val["signature"]["entitlements"]["application-identifier"] == "TEAM123456.com.example.fixture"
+    assert not any("does not match the app bundle identifier" in w for w in val["warnings"])
+
+
+@requires_zsign
+def test_real_zsign_sign_existing_and_profile_mismatch_warning(tmp_path, monkeypatch):
+    zsign = find_zsign()
+    assert zsign is not None
+    ipa = make_basic_ipa(tmp_path, "basic.ipa")
+    patched = tmp_path / "patched.ipa"
+    patch_ipa(ipa, patched, make_profile())
+    sign_dir = tmp_path / "cert"
+    sign_dir.mkdir()
+    p12, mobileprovision, password = make_self_signed_p12_and_profile(
+        sign_dir, app_id_bundle="com.other.app"
+    )
+    monkeypatch.setenv("IOP_TEST_ZSIGN_PASSWORD", password)
+    profile = make_profile(
+        signing={
+            "tool": "zsign",
+            "binary": str(zsign),
+            "p12": str(p12),
+            "provisioningProfile": str(mobileprovision),
+            "passwordEnv": "IOP_TEST_ZSIGN_PASSWORD",
+        }
+    )
+    signed = tmp_path / "signed.ipa"
+    report = sign_existing_ipa(patched, signed, profile)
+    assert report["operation"] == "sign" and report["ok"] is True
+    assert report["output"]["signature_state"] == "cms-self-consistent"
+    entries = zip_entries(signed)
+    assert f"{MAIN}/Frameworks/libIOSCompat.dylib" in entries
+    assert f"{MAIN}/embedded.mobileprovision" in entries
+    val = validate_ipa(signed)
+    assert val["valid"] is True, val["errors"]
+    assert val["signature_state"] == "cms-self-consistent"
+    assert any(
+        "does not match the app bundle identifier 'com.example.fixture'" in w
+        for w in val["warnings"]
+    )

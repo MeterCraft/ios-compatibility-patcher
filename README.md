@@ -45,7 +45,7 @@ The tool does **not** and will not:
 | Config validation, plist patching, IPA safety checks, deterministic repacking | Implemented, automated tests |
 | Mach-O parsing, `LC_LOAD_DYLIB` injection, fat-binary handling, encryption refusal | Implemented, tested against real arm64 Mach-O fixtures |
 | `inspect`, `validate`, offline code-signature and `CodeResources` verification | Implemented, tested with fixtures signed by `rcodesign` 0.29.0 |
-| `rcodesign` signing adapter, `zsign`/`command` adapters, `sign` command | Implemented. Automated tests: `rcodesign` ad-hoc integration with real `rcodesign` 0.29.0 and fake-executable tests for `zsign`/`command`. Manual check: `zsign` 1.1.3 signed a patched fixture with a real p12/profile and validated as `cms-self-consistent`; that certificate was revoked, and no trusted/installable signature has been verified |
+| `rcodesign` signing adapter, `zsign`/`command` adapters, `sign` command | Implemented. Automated tests: `rcodesign` ad-hoc integration with real `rcodesign` 0.29.0, real `zsign` 1.1.3 integration when a `zsign` binary and `openssl` are available (self-signed test CA/profile), and fake-executable tests for `zsign`/`command`. Manual check: `zsign` 1.1.3 signed a patched fixture with a real p12/profile and validated as `cms-self-consistent`; that certificate was revoked, and no trusted/installable signature has been verified |
 | Runtime dylib (`libIOSCompat.dylib`) | Cross-compiled for arm64 iOS (min iOS 12.0); C logic unit-tested on host (121 checks); section layout (`__interpose`, `__mod_init_func`) verified. **Not run on a physical iPhone** |
 | Actual installation / execution on older iOS hardware | **Not tested / not claimed** |
 
@@ -72,7 +72,7 @@ scripts/build_runtime.sh   reproducible-ish cross-build recipe (zig + ld64.lld)
 config/profile.example.json
 tests/                     pytest suite and Mach-O fixture binaries
 docs/                      usage, research, architecture, runtime hooks, signing, limitations, roadmap
-.github/workflows/ci.yml   CI: Python tests, rcodesign integration, runtime rebuild, Fedora smoke
+.github/workflows/ci.yml   CI: Python tests, rcodesign/zsign integration, runtime rebuild, Fedora smoke
 ```
 
 ## Fedora installation
@@ -83,7 +83,7 @@ none (standard library only).
 ```bash
 sudo dnf install python3 python3-pip git
 
-git clone <your-fork-or-copy-url> ios-compatibility-patcher
+git clone https://github.com/MeterCraft/ios-compatibility-patcher.git
 cd ios-compatibility-patcher
 
 python3 -m venv .venv
@@ -108,7 +108,19 @@ Optional, for running the tests:
   `signing.binary`). It can also ad-hoc sign without a certificate (useful for testing; the
   result is **not** installable on a stock device).
 - **zsign**: see <https://github.com/zhlynn/zsign>; put `zsign` in `PATH` (or set
-  `signing.binary`). zsign needs a `.p12` and a `.mobileprovision`.
+  `signing.binary`). zsign needs a `.p12` and a `.mobileprovision`. Tested with release 1.1.3;
+  a pinned Linux x86-64 download is:
+
+  ```bash
+  curl -fL -o /tmp/zsign.tar.gz \
+    https://github.com/zhlynn/zsign/releases/download/v1.1.3/zsign-linux-x86_64.tar.gz
+  echo "e384af9432a86d72262436f6df32c39d4193a31fcde5349f1ac6c3c293c8b8b2  /tmp/zsign.tar.gz" | sha256sum -c -
+  mkdir -p ~/.local/bin && tar -xzf /tmp/zsign.tar.gz -C ~/.local/bin && chmod +x ~/.local/bin/zsign
+  ~/.local/bin/zsign -v
+  ```
+
+  Make sure the directory containing `zsign` is on `PATH` (or reference the binary via
+  `signing.binary`). `iospatcher doctor` reports whichever `zsign` it finds.
 - **Custom command**: any executable that accepts `{input}` and `{output}` placeholders.
 
 ### Optional: rebuild the runtime dylib from source
@@ -340,10 +352,12 @@ IPAs on the fly; they cover config validation, plist patching, Mach-O injection,
 deterministic repacking, end-to-end patch runs, inspection/validation, signature verification,
 CLI exit codes/JSON purity and the rcodesign/zsign/command signing adapters. `rcodesign`
 integration tests run only when `IOSPATCHER_RCODESIGN` (or `rcodesign` in `PATH`) is available.
-`zsign` is exercised in the automated suite through fake executables; it was also run manually
-with `zsign` 1.1.3 against a patched fixture using a real (revoked) p12 and provisioning
-profile, producing a structurally valid, `cms-self-consistent` IPA. No trusted certificate was
-available, so a real installable signature remains untested.
+`zsign` is exercised in the automated suite through fake executables, and — when `zsign` is
+found on `PATH` or `IOSPATCHER_ZSIGN` is set and `openssl` is installed — through real `zsign`
+integration tests that generate a throwaway self-signed CA/leaf p12 and CMS-wrapped profile.
+The suite has been run locally with `zsign` 1.1.3; it was also run manually against a real
+(revoked) p12 and provisioning profile, producing a structurally valid, `cms-self-consistent`
+IPA. No trusted certificate was available, so a real installable signature remains untested.
 
 ## Documentation
 

@@ -104,15 +104,16 @@ users do not mistake "patched and structurally valid" for "works on a stock iPho
   covered with a fake executable, but no real developer certificate was available in this
   environment to test a trusted signing run. Timestamp server network behaviour was not
   tested.
-- **`zsign` tested manually with 1.1.3 only, using a revoked certificate.** Real `zsign` 1.1.3
-  signed patched fixture IPAs with a real p12/profile via `patch` and `sign`; offline validation
-  passed (`cms-self-consistent`, CodeResources seal, profile embedded). The certificate used
-  was revoked (confirmed by Apple OCSP), so that output is not installable, and no test exists
-  with a valid certificate or on-device installation. Automated tests still use fake scripts
-  for `zsign`, and other `zsign` versions are unverified. `zsign` requires the password on its
-  command line (redacted in errors/logs by this tool, but visible in the process list while
-  `zsign` runs); use `rcodesign`'s password file or a wrapper with care if process-list exposure
-  matters.
+- **`zsign` certificate behavior is tested with self-signed throwaway certificates, not valid
+  Apple credentials.** Real `zsign` 1.1.3 signs patched fixture IPAs in the optional
+  integration tests (using a generated self-signed CA/leaf chain and synthetic CMS-wrapped
+  profile) and passed offline validation; it was also run manually with a real but revoked p12
+  and in-house profile (`cms-self-consistent`, CodeResources seal, profile embedded), but that
+  certificate is revoked (confirmed by Apple OCSP), so that output is not installable, and no
+  test exists with a valid certificate or on-device installation. Other `zsign` versions are
+  unverified. `zsign` requires the password on its command line (redacted in errors/logs by
+  this tool, but visible in the process list while `zsign` runs); use `rcodesign`'s password
+  file or a wrapper with care if process-list exposure matters.
 - **`zsign` does not match bundle IDs.** Unlike `rcodesign`/`xcodebuild`, our `zsign` invocation
   signs the app as-is and does not rewrite its bundle identifier to match the provisioning
   profile. A fixture signed with a profile for a different app ID therefore still validates

@@ -28,6 +28,11 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
+[project.urls]
+Homepage = "https://github.com/MeterCraft/ios-compatibility-patcher"
+Repository = "https://github.com/MeterCraft/ios-compatibility-patcher"
+Issues = "https://github.com/MeterCraft/ios-compatibility-patcher/issues"
+
 [project.scripts]
 iospatcher = "iospatcher.cli:main"
 
