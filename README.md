@@ -8,8 +8,10 @@ and different iPhone/iPad models by:
    `UISupportedDevices`) when explicitly enabled,
 3. optionally embedding and injecting a small runtime compatibility dylib (`libIOSCompat.dylib`)
    that makes selected documented system queries report a spoofed device model and iOS version,
-4. driving an **external** signing workflow (`rcodesign`, `zsign` or a user-supplied command),
-5. validating the result and producing detailed human-readable or JSON reports.
+4. optionally applying narrowly scoped, opt-in Swift ABI compatibility rewrites for known
+   symbols missing from older iOS versions (`patches.swiftABICompatibility`, default `false`),
+5. driving an **external** signing workflow (`rcodesign`, `zsign` or a user-supplied command),
+6. validating the result and producing detailed human-readable or JSON reports.
 
 > **Status: alpha, research / sideloading tool.** The Python patcher, archive handling, Mach-O
 > editing, signature inspection, external-signer adapters and validation are covered by an
@@ -48,6 +50,7 @@ The tool does **not** and will not:
 | Mach-O parsing, `LC_LOAD_DYLIB` injection, fat-binary handling, encryption refusal | Implemented, tested against real arm64 Mach-O fixtures |
 | `inspect`, `validate`, offline code-signature and `CodeResources` verification | Implemented, tested with fixtures signed by `rcodesign` 0.29.0 |
 | `rcodesign` signing adapter, `zsign`/`command` adapters, `sign` command | Implemented. Automated tests: `rcodesign` ad-hoc integration with real `rcodesign` 0.29.0, real `zsign` 1.1.3 integration when a `zsign` binary and `openssl` are available (self-signed test CA/profile), and fake-executable tests for `zsign`/`command`. Manual check: `zsign` 1.1.3 signed a patched fixture with a real p12/profile and validated as `cms-self-consistent`; that certificate was revoked, and no trusted/installable signature has been verified |
+| Swift ABI compatibility rewrites (`patches.swiftABICompatibility`) | Implemented for one known rule: the iOS 18.4+ TipKit `popoverTip` optional-`arrowEdge` overload is rewritten to the iOS 18.0–18.3 overload (in-place chained-fixups import rename plus call-site `w1` setup) in a main arm64/arm64e `MH_EXECUTE` binary. Covered by synthetic Mach-O tests and reproduces the expected candidate bytes for Project Indigo/Bonsai's main binary (`com.adobelabs.bonsai_v1.2.1`). **Physical on-device launch of the rewritten IPA is still pending**; the target iPhone XR was disconnected. Not a general Swift ABI backporter |
 | Runtime dylib (`libIOSCompat.dylib`) | Cross-compiled for arm64 iOS (min iOS 12.0); C logic unit-tested on host (121 checks); section layout (`__interpose`, `__mod_init_func`) verified. Loaded once on a physical iPhone XR (iOS 18.3, jailbroken, unsigned install), where a `dlsym` interposition recursion crash in `uname()` was found and replaced with direct `sysctl` syscalls. **Not verified on stock iOS or across device/OS versions** |
 | Actual installation / execution on older iOS hardware | **Not tested / not claimed** |
 
@@ -64,6 +67,7 @@ src/iospatcher/            Python package (stdlib only at runtime; Python >= 3.1
   inspector.py             inspection reports + human formatting
   validation.py            structural vs. signature validation split
   patcher.py               patch/sign orchestration, report generation
+  swiftcompat.py           opt-in known Swift ABI compatibility rewrites (arm64 chained fixups)
   signer.py                rcodesign / zsign / command adapters
   runtime.py               runtime config plist + load-path helpers
   resources/libIOSCompat.dylib   prebuilt arm64 iOS runtime dylib
@@ -199,7 +203,8 @@ A typical profile (`config/profile.example.json`):
     "spoofSystemVersion": true,
     "injectIntoExtensions": false,
     "relaxRequiredDeviceCapabilities": false,
-    "removeSupportedDevices": false
+    "removeSupportedDevices": false,
+    "swiftABICompatibility": false
   },
   "signing": {
     "tool": "none",
@@ -228,7 +233,8 @@ of problems. Profile format notes:
   (e.g. `23.0.0`) enable additional kernel/version strings.
 - `patches` requires `minimumOSVersion`, `injectCompatibilityLayer`, `spoofDeviceInformation` and
   `spoofSystemVersion`; the remaining keys (`injectIntoExtensions`,
-  `relaxRequiredDeviceCapabilities`, `removeSupportedDevices`) default to `false`.
+  `relaxRequiredDeviceCapabilities`, `removeSupportedDevices`, `swiftABICompatibility`)
+  default to `false`.
 - `signing.tool` is one of `none`, `rcodesign`, `zsign`, `command`. Prefer `passwordEnv` over a
   plain-text `password`. Passwords are masked in `config show` and never written to reports.
 
@@ -306,6 +312,17 @@ presence of optional signers. Exits 1 if issues are found.
   from patched iOS `Info.plist` files. Use only if you know the app does not actually need the
   declared capabilities (e.g. `gps`, `metal`, `arm64`).
 - `removeSupportedDevices` (default `false`) — removes `UISupportedDevices`.
+- `swiftABICompatibility` (default `false`) — applies the built-in, narrowly scoped Swift ABI
+  rewrites to the main executable only. Currently this handles one known rule: imports of the
+  iOS 18.4+ TipKit `popoverTip(_:arrowEdge:action:)` overload with `arrowEdge: Edge?` are
+  rewritten in place to the iOS 18.0–18.3 overload with non-optional `arrowEdge: Edge`, and
+  call sites that passed `nil` (raw value 4) are changed to `.top` (raw value 0). Explicit
+  edge call sites are left unchanged. It supports arm64/arm64e `MH_EXECUTE` slices with
+  `LC_DYLD_CHAINED_FIXUPS` only, refuses ambiguous call sites, missing stub/bind entries,
+  partial symbol pairs and unexpected libraries, and is a no-op when no known new symbol is
+  imported. It does **not** convert arbitrary Swift ABI, add missing symbols in general, or
+  alter `minos`; see [docs/limitations.md](docs/limitations.md) and
+  [docs/research.md](docs/research.md).
 - `injectCompatibilityLayer` — installs `Frameworks/libIOSCompat.dylib`,
   `IOSCompatConfig.plist` and adds an `LC_LOAD_DYLIB` entry to the main executable. It is also
   required for the runtime spoofing flags to have any effect; if both spoof flags are false,

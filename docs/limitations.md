@@ -23,10 +23,23 @@ users do not mistake "patched and structurally valid" for "works on a stock iPho
   features, GPU/Metal features, hardware capabilities or behaviour. Apps that use newer APIs,
   weak-link symbols that are `NULL`, or check the OS version can crash, misbehave or refuse
   to run. Apps that genuinely require newer hardware cannot be made compatible by metadata.
-- **No binary compatibility work.** Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_*` values are
-  not lowered or rewritten. No code injection/patching of app logic, no symbol shims, no
-  Objective-C/Swift ABI conversion, no architecture conversion (e.g. adding arm64 to an old
-  app or x86_64 simulator support), no app thinning changes.
+- **Swift ABI compatibility is limited to one known rule and is not a general backporter.**
+  `patches.swiftABICompatibility` (default `false`) rewrites the iOS 18.4+ TipKit
+  `popoverTip(_:arrowEdge:action:)` overload with `arrowEdge: Edge?` to the iOS 18.0–18.3
+  overload with non-optional `arrowEdge: Edge` in a main arm64/arm64e `MH_EXECUTE` binary
+  using `LC_DYLD_CHAINED_FIXUPS`, and changes direct call sites that passed `nil` to `.top`.
+  It fails closed on ambiguous call sites, missing stubs/bind slots, partial symbol pairs,
+  unexpected libraries or unsupported formats. It is not a symbol shim framework, not
+  Objective-C/Swift ABI conversion for arbitrary symbols, and applies to the main executable
+  only (not extensions/frameworks). The rule's symbol names and ABI were verified against
+  Swift 6.1 and the iOS 18.3/18.5 SDK `TipKit.swiftinterface`; the rewritten Bonsai main
+  binary has been diffed and structurally checked, but the patched IPA has **not yet been
+  launched on a physical device**, so runtime success on iOS 18.3 and other missing-symbol
+  issues remain unverified.
+- **No other binary compatibility work.** Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_*`
+  values are not lowered or rewritten. No arbitrary code injection/patching of app logic,
+  no symbol shims, no general Objective-C/Swift ABI conversion, no architecture conversion
+  (e.g. adding arm64 to an old app or x86_64 simulator support), no app thinning changes.
 - **No test on real signed App Store apps.** Fixtures are minimal arm64 Mach-O test binaries;
   they are not representative of large real-world apps (Swift runtime, many frameworks,
   extensions, app clips, on-demand resources, asset catalogs, etc.).

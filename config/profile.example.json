@@ -16,7 +16,8 @@
     "spoofSystemVersion": true,
     "injectIntoExtensions": false,
     "relaxRequiredDeviceCapabilities": false,
-    "removeSupportedDevices": false
+    "removeSupportedDevices": false,
+    "swiftABICompatibility": false
   },
   "signing": {
     "tool": "none",

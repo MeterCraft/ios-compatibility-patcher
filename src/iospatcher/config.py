@@ -37,6 +37,7 @@ _ALLOWED_PATCHES = {
     "injectIntoExtensions",
     "relaxRequiredDeviceCapabilities",
     "removeSupportedDevices",
+    "swiftABICompatibility",
 }
 _REQUIRED_PATCHES = {
     "minimumOSVersion",
@@ -117,6 +118,7 @@ class PatchOptions:
     inject_into_extensions: bool = False
     relax_required_device_capabilities: bool = False
     remove_supported_devices: bool = False
+    swift_abi_compatibility: bool = False
 
     @property
     def runtime_active(self) -> bool:
@@ -178,6 +180,7 @@ class Profile:
                 "injectIntoExtensions": self.patches.inject_into_extensions,
                 "relaxRequiredDeviceCapabilities": self.patches.relax_required_device_capabilities,
                 "removeSupportedDevices": self.patches.remove_supported_devices,
+                "swiftABICompatibility": self.patches.swift_abi_compatibility,
             },
             "signing": signing,
         }
@@ -366,6 +369,7 @@ def validate_profile_dict(raw: Any) -> tuple[Profile | None, list[str], list[str
             inject_into_extensions=patch_values["injectIntoExtensions"],
             relax_required_device_capabilities=patch_values["relaxRequiredDeviceCapabilities"],
             remove_supported_devices=patch_values["removeSupportedDevices"],
+            swift_abi_compatibility=patch_values["swiftABICompatibility"],
         ),
         signing=SigningProfile(
             tool=tool,
@@ -473,6 +477,7 @@ def _example_profile_dict() -> dict[str, Any]:
             "injectIntoExtensions": False,
             "relaxRequiredDeviceCapabilities": False,
             "removeSupportedDevices": False,
+            "swiftABICompatibility": False,
         },
         "signing": {
             "tool": "none",

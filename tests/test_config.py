@@ -41,6 +41,7 @@ def test_default_profile_dict_is_valid():
     assert profile.patches.inject_into_extensions is False
     assert profile.patches.relax_required_device_capabilities is False
     assert profile.patches.remove_supported_devices is False
+    assert profile.patches.swift_abi_compatibility is False
     assert profile.signing.tool == "none"
 
 
@@ -49,15 +50,18 @@ def test_optional_patch_keys_default_false():
     profile, errors, _ = validate_profile_dict(raw)
     assert errors == []
     assert profile.patches.inject_into_extensions is False
+    assert profile.patches.swift_abi_compatibility is False
     # Explicit true is honoured.
     raw["patches"]["injectIntoExtensions"] = True
     raw["patches"]["relaxRequiredDeviceCapabilities"] = True
     raw["patches"]["removeSupportedDevices"] = True
+    raw["patches"]["swiftABICompatibility"] = True
     profile, errors, _ = validate_profile_dict(raw)
     assert errors == []
     assert profile.patches.inject_into_extensions is True
     assert profile.patches.relax_required_device_capabilities is True
     assert profile.patches.remove_supported_devices is True
+    assert profile.patches.swift_abi_compatibility is True
 
 
 @pytest.mark.parametrize("raw", [[], "x", 5, None])
@@ -188,6 +192,7 @@ def test_minimum_newer_than_version_warns():
         ("injectCompatibilityLayer", "true"),
         ("spoofDeviceInformation", None),
         ("injectIntoExtensions", 0),
+        ("swiftABICompatibility", "yes"),
     ],
 )
 def test_patch_flags_must_be_booleans(key, value):

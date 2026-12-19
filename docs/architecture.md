@@ -24,7 +24,8 @@ distinguishable from real installability.
 | `src/iospatcher/validation.py` | `validate_ipa`: structural vs signature error separation, signature state/status, installability note, human formatting. |
 | `src/iospatcher/runtime.py` | Runtime config keys, `build_runtime_config`, `build_runtime_config_plist`, `validate_runtime_config`, dylib load paths (`dylib_load_path_for`), bundled/override dylib loading (`prebuilt_dylib_bytes`). |
 | `src/iospatcher/signer.py` | External signing adapters: decision logic, preflight, `rcodesign` (bundle then repack), `zsign`, custom `command`; secret redaction. |
-| `src/iospatcher/patcher.py` | End-to-end orchestration for `patch` and `sign`: path checks, archive extraction, plist patching, injection, signing, repack, post-validation, safety checks, reports. |
+| `src/iospatcher/swiftcompat.py` | Opt-in, narrowly scoped Swift ABI compatibility rewrites for arm64/arm64e `MH_EXECUTE` binaries with `LC_DYLD_CHAINED_FIXUPS` (currently the TipKit `popoverTip` optional-`arrowEdge` overload): chained-fixups import rename, `__stubs`/bind-slot lookup, direct call-site analysis and `w1` setup patching; fails closed on unsupported/ambiguous inputs. |
+| `src/iospatcher/patcher.py` | End-to-end orchestration for `patch` and `sign`: path checks, archive extraction, plist patching, optional Swift ABI rewrites, injection, signing, repack, post-validation, safety checks, reports. |
 | `src/iospatcher/reporter.py` | Progress/verbose/info/warn output to a stream (stderr in the CLI), collected log lines for reports. |
 
 Other directories:
@@ -55,6 +56,9 @@ patch_ipa(input, output, profile, flags)
  │   (injection requires at least one arm64/arm64e slice; otherwise error/warn)
  ├─ Info.plist patching for main + iOS extensions/app clips (not watch):
  │   MinimumOSVersion set; optional key removals; reparse + verify; record changes
+ ├─ optional Swift ABI compatibility rewrites (if swiftABICompatibility):
+ │   main executable only; known rules; in-place import rename + call-site setup,
+ │   fail closed on ambiguous/unsupported binaries, leave unrelated binaries unchanged
  ├─ injection (if injectCompatibilityLayer && (spoofDevice || spoofSystem)):
  │   write Frameworks/libIOSCompat.dylib (refuse different existing file)
  │   write IOSCompatConfig.plist (binary plist) in main and injected nested bundles

@@ -7,6 +7,7 @@ Flow of a patch run::
       -> verify ZIP / extract to private workspace
       -> discover bundles, refuse encrypted main binary
       -> patch Info.plist keys (main + iOS extensions/app clips)
+      -> optional known Swift ABI compatibility rewrites (main executable)
       -> install libIOSCompat + config + LC_LOAD_DYLIB (main, optionally extensions)
       -> optional external signing (rcodesign bundle-then-repack / zsign / command)
       -> deterministic repack, post-validate, write JSON report
@@ -65,6 +66,7 @@ from .signer import (
     sign_ipa_zsign,
     signing_requested,
 )
+from .swiftcompat import apply_swift_compat_rewrites
 from .util import parse_version, sha256_file
 from .validation import validate_ipa
 
@@ -380,10 +382,51 @@ def patch_ipa(
             else:
                 rep.detail(f"{b.rel_path}/Info.plist: no changes needed")
 
-        # ----------------------------------------------------------- injection
         injected_paths: list[str] = []
         files_added: list[str] = []
         files_modified: list[str] = list(files_modified_plists)
+
+        # ----------------------------------------------- Swift ABI rewrites
+        swift_compat_report: dict[str, Any] = {
+            "enabled": False,
+            "changed": False,
+            "rules_applied": [],
+            "slices": [],
+        }
+        if profile.patches.swift_abi_compatibility:
+            rep.step("Applying opt-in Swift ABI compatibility rewrites")
+            original_main_exe = main.executable_path.read_bytes()
+            try:
+                rewritten_exe, swift_details = apply_swift_compat_rewrites(original_main_exe)
+            except (UnsupportedBinaryError, MachOError) as exc:
+                raise UnsupportedBinaryError(
+                    f"main executable {main_exe_rel}: Swift ABI compatibility rewrite refused: {exc}"
+                ) from exc
+            swift_compat_report = {"enabled": True, **swift_details}
+            if rewritten_exe != original_main_exe:
+                _atomic_write(
+                    main.executable_path,
+                    rewritten_exe,
+                    stat.S_IMODE(main.executable_path.stat().st_mode),
+                )
+                files_modified.append(main_exe_rel)
+                for sl_detail in swift_details.get("slices", []):
+                    for rule_detail in sl_detail.get("rules", []):
+                        nil_calls = sum(
+                            1 for c in rule_detail["call_sites"] if c["action"] == "edge-nil-to-top"
+                        )
+                        explicit = sum(
+                            1 for c in rule_detail["call_sites"] if c["action"] == "explicit-edge"
+                        )
+                        rep.info(
+                            f"{main_exe_rel} ({sl_detail['arch']}): applied Swift ABI rule "
+                            f"{rule_detail['rule']} ({len(rule_detail['renamed_imports'])} import name(s), "
+                            f"{nil_calls} nil/default call site(s), {explicit} explicit-edge call site(s) unchanged)"
+                        )
+            else:
+                rep.info(f"{main_exe_rel}: no known Swift ABI compatibility symbols matched; binary unchanged")
+
+        # ----------------------------------------------------------- injection
         # Compare Mach-O minimum OS with the (possibly patched) MinimumOSVersion.
         if plist_patches_active and profile.patches.minimum_os_version:
             for b in bundles:
@@ -637,18 +680,19 @@ def patch_ipa(
                 "files_modified": sorted(set(files_modified)),
                 "repack": repack_info,
             },
+            "swift_abi_compatibility": swift_compat_report,
             "signing": outcome_dict,
             "unsigned_backup": str(unsigned_backup) if unsigned_backup else None,
             "validation": validation,
             "warnings": warnings,
             "errors": [],
             "log": rep.lines,
+            "ok": True,
         }
         if report_path is not None:
             rp = Path(report_path).expanduser()
             _atomic_write(rp, (json.dumps(report, indent=2) + "\n").encode("utf-8"), 0o644)
             rep.detail(f"Report written to {rp}")
-        report["ok"] = True
         return report
     except BaseException:
         # If we published something and then raised before returning, remove it
@@ -819,6 +863,10 @@ def format_patch_summary(report: dict[str, Any]) -> str:
                      f"iOS {report['effective_profile']['ios']['version']}")
     else:
         lines.append("  Runtime layer: not injected")
+    swift_abi = report.get("swift_abi_compatibility") or {}
+    if swift_abi.get("enabled"):
+        applied = ", ".join(swift_abi.get("rules_applied") or []) or "none (no matching imports)"
+        lines.append(f"  Swift ABI compatibility rewrites: {applied}")
     changes = report["changes"]
     total_plist_changes = sum(len(b["info_plist"]["changes"]) for b in changes["bundles"])
     lines.append(

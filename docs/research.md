@@ -280,7 +280,48 @@ and injected extensions each read their own `IOSCompatConfig.plist` from their o
 patcher writes a config plist into every injected bundle root. Extensions not injected never
 load the dylib and see the real device.
 
-## 5. Verification status
+## 5. Known missing-symbol rule: TipKit `popoverTip` (iOS 18.3 vs 18.5 SDK)
+
+Project Indigo/Bonsai (`com.adobelabs.bonsai_v1.2.1`) built against the iOS 18.5 SDK
+imported a TipKit Swift overload that is not present on iOS 18.3, causing a dyld missing
+symbol failure at launch even after `MinimumOSVersion` was lowered. The relevant findings:
+
+- The iOS 18.5 SDK `TipKit.swiftinterface` declares the newer overload with optional
+  `arrowEdge: SwiftUICore.Edge? = nil`, while iOS 18.3's `TipKit.swiftinterface` has only the
+  older public overload with non-optional `arrowEdge: SwiftUICore.Edge = .top`. The newer
+  interface marks the old overload `@_disfavoredOverload @_documentation(visibility: private)`
+  but it remains exported. Compiling test code with Swift 6.1 confirmed the demangled/mangled
+  names differ by an extra `Sg` in the optional-return/argument encoding.
+- For arm64, the Swift calling convention for `popoverTip` places `Self` in `x20`, `Self`
+  metadata in `x4`, the `Self: View` witness table in `x5`, the `Tip?` existential in `x0`,
+  the `Optional<Edge>` value in `w1`, the action closure context in `x3`, the action function
+  in `x2`, and the indirect `some View` result in `x8`. `Edge` raw values are
+  `top=0, leading=1, bottom=2, trailing=3`; optional `nil` is encoded as raw byte `4` in
+  `w1`. A direct call site passing `.bottom` compiles to `mov w1, #2`, while `nil`/default
+  compiles to `mov w1, #4`. Rewriting `nil` to `.top` changes only that immediate from `#4`
+  to `#0`; explicit edges must be left alone.
+- The known rule in `src/iospatcher/swiftcompat.py` finds the two chained-fixups imports
+  (`...Sgy...` function and opaque descriptor) from TipKit, verifies the `__stubs` entry and
+  arm64 bind slots, finds direct `BL`/`B` call sites, verifies the `w1` setup, renames both
+  import strings in place (the old names are shorter, so no table offsets move), and patches
+  only `mov w1, #4` setups for the new function to `mov w1, #0`. It refuses ambiguous setup
+  instructions, branches into setup, raw pointers to bind slots/stubs, missing stubs, partial
+  symbol pairs, non-TipKit bindings, binaries without chained fixups and non-executable
+  targets.
+- **Caveat about `.tbd` files:** public SDK `.tbd` stub lists omit Swift symbols (including
+  the TipKit Swift symbols even in the 18.5 SDK), so absence from a `.tbd` is not evidence
+  that a Swift symbol is missing. The `.swiftinterface` files and compiled mangled symbols are
+  the appropriate evidence here. Other runtime missing symbols cannot be enumerated from
+  `.tbd` lists alone.
+- The rewrite was checked against the actual original Bonsai main executable: the resulting
+  bytes matched a separately produced candidate (`sha256
+  606b575612ad1e92a37799f6b12e3b2fdea50b2b7cc1e1d067879f34eb4f92d1`, 52 bytes changed:
+  the two shortened import names and six `mov w1,#0` call-site instructions; the one explicit
+  `.bottom` call site stayed unchanged). The candidate IPA has **not been installed/launched
+  on the iPhone XR yet** because the device was disconnected, so on-device success remains
+  unverified.
+
+## 6. Verification status
 
 - The parser, Mach-O injector, ZIP handling, validation, CLI and signing adapters are covered
   by automated Python tests on Linux using real arm64 Mach-O fixtures, `rcodesign` 0.29.0,
@@ -294,6 +335,9 @@ load the dylib and see the real device.
   (dylib type, install name, iOS platform, minos 12.0, system-only dependencies,
   `__interpose` size 64 bytes, `__mod_init_func` 8 bytes, header padding) is parsed and
   asserted by `tests/test_runtime.py`.
+- `src/iospatcher/swiftcompat.py` is covered by synthetic arm64 Mach-O tests (rewrite bytes,
+  idempotence, opt-in behaviour, validation, and fail-closed refusal cases) and reproduced the
+  expected Bonsai candidate bytes; physical launch verification is pending as noted above.
 - **It has only minimal physical-device exposure.** One manual load on a physical iPhone XR
   (iOS 18.3, jailbroken, unsigned install) with one app exposed a `dlsym` interposition
   recursion bug in `ic_uname`, which was fixed by switching pass-through calls to direct
