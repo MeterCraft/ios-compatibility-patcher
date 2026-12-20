@@ -23,6 +23,11 @@ and different iPhone/iPad models by:
 > an unsigned install, which exposed and led to a fix for an interposition recursion bug;
 > broad on-device verification on stock iOS is still pending (see
 > [Verified vs. untested](#verified-vs-untested) and [docs/limitations.md](docs/limitations.md)).
+>
+> **Project Indigo/Bonsai case study:** the full iPhone XR investigation (what the opt-in
+> Indigo/Bonsai patches change, live-syslog GPU/Metal findings, and why the camera still
+> cannot work on that hardware) is in
+> [MeterCraft/indigo-bonsai-xr-report](https://github.com/MeterCraft/indigo-bonsai-xr-report).
 
 ## What this tool is and is not
 

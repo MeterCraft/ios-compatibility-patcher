@@ -403,6 +403,8 @@ a missing iOS API:
   `kIOGPUCommandBufferCallbackErrorSubmissionsIgnored` on multiple command buffers right
   after real camera frames began streaming, and the device then rebooted. Thus the failure
   arises from the camera/Metal/GPU pipeline on the A12, not from device spoofing.
+- Full case study, sanitized patch summary and checksums:
+  <https://github.com/MeterCraft/indigo-bonsai-xr-report>.
 
 ## 7. Verification status
 
