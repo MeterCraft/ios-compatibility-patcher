@@ -17,7 +17,9 @@
     "injectIntoExtensions": false,
     "relaxRequiredDeviceCapabilities": false,
     "removeSupportedDevices": false,
-    "swiftABICompatibility": false
+    "swiftABICompatibility": false,
+    "bypassDeviceSupportGate": false,
+    "cameraDeviceModelFallback": false
   },
   "signing": {
     "tool": "none",

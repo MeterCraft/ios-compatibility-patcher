@@ -151,7 +151,8 @@ iospatcher config validate -c my.json  # validate an explicit file
     "injectIntoExtensions": false,
     "relaxRequiredDeviceCapabilities": false,
     "removeSupportedDevices": false,
-    "swiftABICompatibility": false
+    "swiftABICompatibility": false,
+    "bypassDeviceSupportGate": false
   },
   "signing": {
     "tool": "none",
@@ -186,6 +187,8 @@ iospatcher config validate -c my.json  # validate an explicit file
 | `patches.relaxRequiredDeviceCapabilities` | no (default `false`) | Remove `UIRequiredDeviceCapabilities` from patched iOS `Info.plist` files. |
 | `patches.removeSupportedDevices` | no (default `false`) | Remove `UISupportedDevices`. |
 | `patches.swiftABICompatibility` | no (default `false`) | Apply built-in, narrowly scoped Swift ABI compatibility rewrites to the main executable (currently the TipKit `popoverTip` optional-`arrowEdge` overload; arm64/arm64e `MH_EXECUTE` with chained fixups only; fails closed). |
+| `patches.bypassDeviceSupportGate` | no (default `false`) | Bypass the known Project Indigo/Bonsai app-level device-support gate (`LensSpecObjc.isDeviceSupported`) in the main executable by replacing the exact verified 68-byte arm64/arm64e function prologue with `mov w0,#1; ret`; fails closed on symbol/body mismatch and leaves unrelated binaries unchanged. Does not add hardware support. |
+| `patches.cameraDeviceModelFallback` | no (default `false`) | Replace `nextcam::apple::deviceModel()` entry in the main executable with `mov w0,#101; ret` (`DEVICE_MODEL_IPHONE_12_PRO`) after verifying the exact known 124-byte body, leaving the rest of the app's view of the device unchanged. Fails closed on mismatch. Does not add XR calibration data or hardware support. |
 | `signing.tool` | no (default `none`) | `none`, `rcodesign`, `zsign` or `command`. |
 | `signing.binary` | no | Explicit path or name for `rcodesign` / `zsign`; otherwise `PATH` is searched. |
 | `signing.p12` | for `zsign` | PKCS#12 certificate file. Optional for `rcodesign` (omit for ad-hoc signing). |
@@ -299,7 +302,21 @@ iospatcher patch input.ipa -o patched.ipa --force
    input is never modified, and a binary that imports none of the known new symbols is left
    byte-identical. It mixes no metadata-only magic: a missing API on the target OS still
    fails unless a known rule covers it.
-6. **Runtime injection** (when `injectCompatibilityLayer` and at least one spoof flag are true):
+6. **Optional device support gate bypass** (only when `bypassDeviceSupportGate` is true):
+   the main executable is scanned for the known Project Indigo/Bonsai Swift symbol
+   `LensSpecObjc.isDeviceSupported`. In each arm64/arm64e `MH_EXECUTE` slice that contains the
+   symbol, `LC_SYMTAB` must resolve it to one unambiguous executable address, no branch outside
+   the function may enter its interior, and the 68-byte function body must exactly match the
+   verified original (or already have the exact 8-byte patched prefix followed by the untouched
+   remainder). The first 8 bytes are replaced with `mov w0,#1; ret`; no other bytes change.
+   Both callers found in Bonsai (the launch flow and `CameraAppView.body`) then take the
+   supported-device path. A binary without the symbol name is left byte-identical; a binary
+   containing the symbol name but with missing/mismatched symbol-table data or function bytes is
+   refused (no partial patch). This only bypasses an app-level eligibility check: it does not
+   spoof a supported device model, add embedded camera/lens specifications, or make unsupported
+   camera hardware work. Re-patching an already-bypassed binary is reported as
+   `already-patched` with no byte changes.
+7. **Runtime injection** (when `injectCompatibilityLayer` and at least one spoof flag are true):
    - `Payload/<App>.app/Frameworks/libIOSCompat.dylib` is added (executable mode `0755`).
    - `Payload/<App>.app/IOSCompatConfig.plist` is written (binary plist, mode `0644`).
    - An `LC_LOAD_DYLIB` is added to the main executable with load path
@@ -311,20 +328,20 @@ iospatcher patch input.ipa -o patched.ipa --force
    - Existing `Frameworks/libIOSCompat.dylib` with different bytes is refused rather than
      overwritten. Injection is idempotent: re-patching an already-patched IPA keeps the
      existing load command and identical config/dylib.
-7. **Optional external signing** (see [signing.md](signing.md)). If signing is not requested,
+8. **Optional external signing** (see [signing.md](signing.md)). If signing is not requested,
    the output is written unsigned.
-8. **Deterministic repacking** preserves original ZIP entry order and metadata (timestamps,
+9. **Deterministic repacking** preserves original ZIP entry order and metadata (timestamps,
    compression method, attributes, creator system) for existing entries; new entries get a
    fixed timestamp (`SOURCE_DATE_EPOCH` if set, otherwise 1980-01-01 00:00:00) and fixed
    permissions; the archive comment is preserved. Existing entries are written in their
    original order with their original metadata (the compressed bytes are regenerated by the
    same deterministic zlib writer, so two runs with the same Python/zlib version produce
    identical IPAs).
-9. **Post-patch validation** runs the same checks as `iospatcher validate`. For unsigned
+10. **Post-patch validation** runs the same checks as `iospatcher validate`. For unsigned
    output, structural errors fail the run and are removed; stale signatures from previously
    signed inputs are reported as warnings. For signed output, any validation error removes the
    output.
-10. **Input immutability check**: the input SHA-256 is computed before and after; a mismatch
+11. **Input immutability check**: the input SHA-256 is computed before and after; a mismatch
    fails the run and removes the output. The final output is published atomically
    (`temp file` in the destination directory + `os.replace`), so failures never leave a partial
    output file.
@@ -347,10 +364,16 @@ Top-level keys:
   is `{enabled: false, changed: false, rules_applied: [], slices: []}`. When enabled each
   changed slice lists the matched rule, renamed imports and call-site actions
   (`edge-nil-to-top` or `explicit-edge`); an enabled no-op reports `changed: false`
+- `device_support_gate_bypass`: `{enabled, changed, rules_applied, slices}`. When disabled
+  this is `{enabled: false, changed: false, rules_applied: [], slices: []}`. When enabled each
+  matching slice reports the rule, symbol, resolved address and status (`patched` or
+  `already-patched`); an enabled no-op (symbol absent) reports `changed: false` and empty
+  `slices`
 - `changes`: `{bundles: [...], files_added: [...], files_modified: [...], repack: {...}}`
   where each bundle entry records kind, platform, Info.plist changes,
   `runtime_config_installed` and `loaded_into_executable` slice results. A main executable
-  changed by a Swift ABI rewrite is also listed in `files_modified`
+  changed by a Swift ABI rewrite or the device-support gate bypass is also listed in
+  `files_modified`
 - `signing`: `null` or `{tool, applied, adhoc, messages, details}`
 - `unsigned_backup`: path of preserved unsigned IPA or `null`
 - `validation`: full validation report (see below)

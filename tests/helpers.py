@@ -562,3 +562,224 @@ def make_swift_abi_macho(
             }
         )
     return bytes(data), layout
+
+
+# --- synthetic device support gate fixture ----------------------------------
+
+DEVICE_GATE_SYMBOL = (
+    "_$s50helios_experimental_bonsai_camera_app_device_specs"
+    "12LensSpecObjcC17isDeviceSupportedSbyFZ"
+)
+
+CAMERA_FALLBACK_SYMBOL = "__ZN7nextcam5apple11deviceModelEv"
+
+
+def _make_exact_patch_macho(
+    symbol: str,
+    original_bytes: bytes,
+    patched_bytes: bytes,
+    *,
+    arch: str = "arm64",
+    body_variant: str = "valid",
+    symtab_variant: str = "valid",
+    include_symtab: bool = True,
+    executable_section: bool = True,
+    external_branch_into_body: bool = False,
+    filetype: int = 2,
+) -> tuple[bytes, dict[str, Any]]:
+    """Build a small arm64/arm64e Mach-O with an exact-patch target symbol.
+
+    ``body_variant``: ``valid``, ``corrupt``, ``already_patched``, ``partial``.
+    ``symtab_variant``: ``valid``, ``undefined``, ``two_addresses``,
+    ``not_in_section``.  The real Bonsai binary has both a regular N_SECT
+    symbol and a second same-address debug-style entry; the valid fixture
+    includes that duplicate-address case.
+    """
+    if arch not in ("arm64", "arm64e"):
+        raise ValueError(f"unsupported arch: {arch}")
+    if body_variant not in ("valid", "corrupt", "already_patched", "partial"):
+        raise ValueError(f"unknown body_variant: {body_variant}")
+    if symtab_variant not in ("valid", "undefined", "two_addresses", "not_in_section"):
+        raise ValueError(f"unknown symtab_variant: {symtab_variant}")
+
+    cputype = 0x0100000C  # CPU_TYPE_ARM64
+    cpusubtype = 2 if arch == "arm64e" else 0
+
+    text_vm = 0x100000000
+    text_off = 0
+    text_size = 0x4000
+    section_vm = 0x100001000
+    section_off = 0x1000
+    section_size = 0x400
+    linkedit_vm = text_vm + text_size
+    linkedit_off = text_size
+    linkedit_size = 0x4000
+    total_size = text_size + linkedit_size
+
+    func_vm = section_vm
+    func_off = section_off
+    body = bytearray(original_bytes)
+    if body_variant == "corrupt":
+        body[4:8] = struct.pack("<I", 0xD503201F)  # were `mov x29, sp`
+    elif body_variant == "already_patched":
+        body[: len(patched_bytes)] = patched_bytes
+    elif body_variant == "partial":
+        body[: len(patched_bytes)] = patched_bytes
+        body[-1] ^= 0x01
+    body_bytes = bytes(body)
+
+    # Symbol table (LC_SYMTAB) and string table.
+    symoff = linkedit_off
+    stroff_base = symoff + 0x100
+    strtab = bytearray(b"\x00")
+    name_offset = len(strtab)
+    strtab += symbol.encode("utf-8") + b"\x00"
+
+    entries: list[tuple[int, int, int, int, int]] = []
+    if symtab_variant == "valid":
+        # Defined N_SECT|N_EXT symbol plus Bonsai's same-address second entry.
+        entries.append((name_offset, 0x0F, 1, 0, func_vm))
+        entries.append((name_offset, 0x24, 1, 0, func_vm))
+    elif symtab_variant == "undefined":
+        entries.append((name_offset, 0x01, 0, 0, 0))
+    elif symtab_variant == "two_addresses":
+        entries.append((name_offset, 0x0F, 1, 0, func_vm))
+        entries.append((name_offset, 0x0F, 1, 0, func_vm + 0x80))
+    elif symtab_variant == "not_in_section":
+        entries.append((name_offset, 0x0F, 1, 0, 0x100009000))
+    if not entries:
+        entries.append((0, 0, 0, 0, 0))  # null symbol
+
+    symtab = b"".join(struct.pack("<IBBHQ", *e) for e in entries)
+    stroff = stroff_base
+    strsize = len(strtab)
+
+    load_commands = bytearray()
+    load_commands += _segment64_command(b"__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0)
+    section_flags = 0x80000400 if executable_section else 0x00000400
+    load_commands += _segment64_command(
+        b"__TEXT",
+        text_vm,
+        text_size,
+        text_off,
+        text_size,
+        5,
+        5,
+        [(b"__text", section_vm, section_size, section_off, section_flags)],
+    )
+    load_commands += _segment64_command(
+        b"__LINKEDIT", linkedit_vm, linkedit_size, linkedit_off, linkedit_size, 1, 1
+    )
+    load_commands += struct.pack(
+        "<IIIIII",
+        0x32,  # LC_BUILD_VERSION
+        24,
+        2,  # iOS
+        (18 << 16) | (5 << 8),
+        (18 << 16) | (5 << 8),
+        0,
+    )
+    if include_symtab:
+        load_commands += struct.pack("<IIIIII", 0x02, 24, symoff, len(entries), stroff, strsize)
+    ncmds = 5 if include_symtab else 4
+    if len(load_commands) > section_off:
+        raise ValueError("fixture load commands exceed header padding")
+
+    header = struct.pack(
+        "<IIIIIIII",
+        0xFEEDFACF,
+        cputype,
+        cpusubtype,
+        filetype,
+        ncmds,
+        len(load_commands),
+        0x00200085,
+        0,
+    )
+    data = bytearray(total_size)
+    data[0 : len(header)] = header
+    data[32 : 32 + len(load_commands)] = load_commands
+    data[func_off : func_off + len(body_bytes)] = body_bytes
+    if include_symtab:
+        data[symoff : symoff + len(symtab)] = symtab
+        data[stroff : stroff + strsize] = strtab
+    else:
+        # Make the mangled symbol name present in the binary so the patch
+        # logic reaches the missing-symbol-table refusal instead of no-op.
+        needle = symbol.encode("utf-8")
+        data[linkedit_off + 0x200 : linkedit_off + 0x200 + len(needle)] = needle
+
+    branch_pc = section_vm + 0x200
+    if external_branch_into_body:
+        delta = (func_vm + 8 - branch_pc) // 4
+        word = 0x94000000 | (delta & 0x03FFFFFF)
+        struct.pack_into("<I", data, section_off + 0x200, word)
+
+    layout = {
+        "text_vm": text_vm,
+        "text_offset": section_off,
+        "section_vm": section_vm,
+        "section_size": section_size,
+        "func_vm": func_vm,
+        "func_offset": func_off,
+        "symtab_offset": symoff,
+        "string_table_offset": stroff,
+        "linked_it_offset": linkedit_off,
+        "body": body_bytes,
+        "entries": entries,
+    }
+    return bytes(data), layout
+
+
+def make_device_gate_macho(
+    *,
+    arch: str = "arm64",
+    body_variant: str = "valid",
+    symtab_variant: str = "valid",
+    include_symtab: bool = True,
+    executable_section: bool = True,
+    external_branch_into_body: bool = False,
+    filetype: int = 2,
+) -> tuple[bytes, dict[str, Any]]:
+    """Build a small arm64/arm64e Mach-O with the Indigo device-gate symbol."""
+    from iospatcher.devicegate import ORIGINAL_BYTES, PATCHED_BYTES
+
+    return _make_exact_patch_macho(
+        DEVICE_GATE_SYMBOL,
+        ORIGINAL_BYTES,
+        PATCHED_BYTES,
+        arch=arch,
+        body_variant=body_variant,
+        symtab_variant=symtab_variant,
+        include_symtab=include_symtab,
+        executable_section=executable_section,
+        external_branch_into_body=external_branch_into_body,
+        filetype=filetype,
+    )
+
+
+def make_camera_fallback_macho(
+    *,
+    arch: str = "arm64",
+    body_variant: str = "valid",
+    symtab_variant: str = "valid",
+    include_symtab: bool = True,
+    executable_section: bool = True,
+    external_branch_into_body: bool = False,
+    filetype: int = 2,
+) -> tuple[bytes, dict[str, Any]]:
+    """Build a small arm64/arm64e Mach-O with the Indigo camera-model symbol."""
+    from iospatcher.camerafallback import ORIGINAL_BYTES, PATCHED_BYTES
+
+    return _make_exact_patch_macho(
+        CAMERA_FALLBACK_SYMBOL,
+        ORIGINAL_BYTES,
+        PATCHED_BYTES,
+        arch=arch,
+        body_variant=body_variant,
+        symtab_variant=symtab_variant,
+        include_symtab=include_symtab,
+        executable_section=executable_section,
+        external_branch_into_body=external_branch_into_body,
+        filetype=filetype,
+    )

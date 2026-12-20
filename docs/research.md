@@ -317,11 +317,94 @@ symbol failure at launch even after `MinimumOSVersion` was lowered. The relevant
   bytes matched a separately produced candidate (`sha256
   606b575612ad1e92a37799f6b12e3b2fdea50b2b7cc1e1d067879f34eb4f92d1`, 52 bytes changed:
   the two shortened import names and six `mov w1,#0` call-site instructions; the one explicit
-  `.bottom` call site stayed unchanged). The candidate IPA has **not been installed/launched
-  on the iPhone XR yet** because the device was disconnected, so on-device success remains
-  unverified.
+  `.bottom` call site stayed unchanged).
+- On-device check: the rewritten candidate IPA (only `MinimumOSVersion` and
+  `swiftABICompatibility`; no runtime spoofing or dylib) was installed unsigned via TrollStore
+  Lite on a jailbroken iPhone XR (iOS 18.3, `iPhone11,8`). The dyld missing-symbol launch
+  crash was gone, the app completed its initial setup, and it then displayed an app-level
+  "Indigo is not yet supported on this device" screen. That screen is a separate
+  `isDeviceSupported` gate and is not a TipKit/Swift ABI failure.
 
-## 6. Verification status
+## 6. Known app-level gate: Indigo/Bonsai `isDeviceSupported`
+
+The unsupported-device screen observed on the iPhone XR is produced by an app-level check, not
+a missing iOS API:
+
+- The gate is the Swift function
+  `_$s50helios_experimental_bonsai_camera_app_device_specs12LensSpecObjcC17isDeviceSupportedSbyFZ`
+  at `0x100474858` in the Bonsai v1.2.1 main executable. Its exact 68-byte arm64 body
+  (`0xa9bf7bfd 0x910003fd 0xf00242a8 0xf9443d08 0xb100051f 0x540000c1 0x90026228 0xf9436100
+  0x9482124a 0xa8c17bfd 0xd65f03c0 0xf00242a0 0x9121e000 0x90000001 0x9120c021 0x9482043b
+  0x17fffff6`) lazily resolves the Objective-C `isDeviceSupported` method and returns its
+  boolean. `LC_SYMTAB` contains two same-address entries (regular and debug-style), so the
+  lookup deduplicates addresses.
+- Two direct `BL` callers were found and verified:
+  - `CameraAppView.body` (`0x100018a8`) calls it at `0x100018a58` and branches on the result
+    (`0x100018a5c: tbz w0,#0,0x100019010`); the false path builds the unsupported-device UI,
+    while the true path checks onboarding/permissions and constructs `CameraView`.
+  - `AppDelegate.application(_:didFinishLaunchingWithOptions:)` (`0x10001ac9c`) loads
+    `LensSpecObjc.shared` at `0x10001aea0`, calls `isDeviceSupported` at `0x10001aea8`, and
+    branches on the result at `0x10001aeb0`. The branch target `0x10001b244` is ordinary
+    SwiftUI construction code, not the unsupported-device screen.
+- No external branch into the function interior and no raw code pointer to the function were
+  found. Only internal branch targets are `0x10047486c → 0x100474884` and `0x100474898 →
+  0x100474870`.
+- `patches.bypassDeviceSupportGate` uses a dedicated fail-closed module
+  (`src/iospatcher/devicegate.py`): fast-path no-op when the mangled symbol name is absent;
+  otherwise require an arm64/arm64e 64-bit `MH_EXECUTE` slice, resolve exactly one defined
+  `N_SECT` address via `LC_SYMTAB`, require it to lie in one executable section, verify the
+  exact original 68-byte body (or exact 8-byte patched prefix plus untouched remainder for
+  idempotence), verify no branch outside the function enters its interior, and replace only
+  the first 8 bytes with `mov w0,#1; ret` (`0x52800020 0xd65f03c0`). Any mismatch raises an
+  error and no partial patch is written.
+- **Hardware caveat:** Bonsai's `strToDeviceModel` table (31 entries) and its embedded
+  camera-characteristics JSON (96 records, 27 models, including iPhone 17/18 families) do not
+  include iPhone11,8. The bypass only changes the eligibility result; camera/lens
+  initialization for iPhone XR remains unverified and may fail because the app and the
+  hardware lack the newer camera capabilities. Runtime device-model spoofing may be needed to
+  distinguish those downstream failures, but this is not claimed to provide working camera
+  hardware.
+
+## 6.1 Camera device-model fallback: `nextcam::apple::deviceModel`
+
+- Runtime spoofing of `uname().machine` to `iPhone13,3` (v7) made the app open its UI and
+  complete setup, but the camera preview was blank/black and the app sometimes crashed.
+  New device reports contained six `gpuEvent-Indigo-2026-12-20-*.ips` entries (`bug_type`
+  284, `"restart_reason_desc":"BIF0 page fault"`) and no new `Indigo-*.ips` CPU crash report.
+  That points to the camera/GPU pipeline faulting on the A12 rather than only an app-level
+  model lookup.
+- `patches.cameraDeviceModelFallback` (default `false`) is a narrower static alternative in
+  `src/iospatcher/camerafallback.py`: it resolves the exact Mach-O C++ symbol
+  `__ZN7nextcam5apple11deviceModelEv` via `LC_SYMTAB`, verifies that the function at
+  `0x1023da650` matches the exact 124-byte arm64 body (including its two exception landing
+  pads) and that no external branch targets its interior, then replaces only the entry with
+  `mov w0, #101; ret` (`0x52800ca0 0xd65f03c0`). The rest of the app still sees the real XR.
+- Enum 101 is `DEVICE_MODEL_IPHONE_12_PRO`, the oldest embedded model with complete
+  camera-characteristics records (enum 100, plain `IPHONE_12`, has no record).
+- Tested on one jailbroken iPhone XR: the app opens its UI and completes setup,
+  the camera daemon starts streaming and delivers a raw still (`err:0`), but
+  Indigo's Metal command buffers abort (`kIOGPUCommandBufferCallbackErrorSubmissionsIgnored`)
+  immediately after a `GPURestartReport`; the UI/preview stays black and the
+  device freezes/reboots. This is not just missing calibration: it is an A12
+  GPU/Metal hard fault on real camera-frame rendering/processing. Memory
+  pressure/Jetsam also occurs on the 3 GB device but is secondary.
+- **Official support (web search, 2026-12-20):** Adobe's Project Indigo announcement
+  (`https://research.adobe.com/articles/indigo/indigo.html`) states the app "runs on all Pro
+  and Pro Max iPhones starting from series 12, and on all non-Pro iPhones starting from
+  series 14" and warns it does heavy computing with a better experience on newer iPhones.
+  DPReview's 2025 Gear of the Year article quotes that the app "uses profiles specifically
+  calibrated for each phone and camera module" and notes heavy processing/heat on older
+  hardware. The iPhone XR (`iPhone11,8`) is well outside this range, so it has neither a
+  calibrated profile nor the newer GPU/ISP/thermal envelope.
+- Web search also confirms `BIF0 page fault` (`bug_type` 284 GPU event reports) is a generic
+  Apple GPU/AGX fault/lockup signature also seen in other GPU-heavy apps and games, not an
+  app-level exception stack. Live syslog of the v8 test confirms the GPU fault directly:
+  `ReportCrash` logged `GPURestartReport`, Indigo(Metal) logged
+  `kIOGPUCommandBufferCallbackErrorSubmissionsIgnored` on multiple command buffers right
+  after real camera frames began streaming, and the device then rebooted. Thus the failure
+  arises from the camera/Metal/GPU pipeline on the A12, not from device spoofing.
+
+## 7. Verification status
 
 - The parser, Mach-O injector, ZIP handling, validation, CLI and signing adapters are covered
   by automated Python tests on Linux using real arm64 Mach-O fixtures, `rcodesign` 0.29.0,
@@ -336,8 +419,21 @@ symbol failure at launch even after `MinimumOSVersion` was lowered. The relevant
   `__interpose` size 64 bytes, `__mod_init_func` 8 bytes, header padding) is parsed and
   asserted by `tests/test_runtime.py`.
 - `src/iospatcher/swiftcompat.py` is covered by synthetic arm64 Mach-O tests (rewrite bytes,
-  idempotence, opt-in behaviour, validation, and fail-closed refusal cases) and reproduced the
-  expected Bonsai candidate bytes; physical launch verification is pending as noted above.
+  idempotence, opt-in behaviour, validation, and fail-closed refusal cases), reproduced the
+  expected Bonsai candidate bytes, and was manually launched on a physical iPhone XR (see
+  section 5).
+- `src/iospatcher/camerafallback.py` is covered by synthetic arm64/arm64e and fat Mach-O
+  tests (exact 8-byte rewrite, idempotence, unrelated-binary no-op, config opt-in, atomic
+  failure and report fields); the exact original 124-byte body and byte diff were verified
+  against the real Bonsai main executable at `0x1023da650`. On-device testing of the
+  camera-only fallback is still pending.
+- `src/iospatcher/devicegate.py` is covered by synthetic arm64/arm64e and fat Mach-O tests
+  (exact 8-byte rewrite, idempotence, unrelated-binary no-op, config opt-in, atomic failure
+  and report fields); the exact original body and byte diff were verified against the real
+  Bonsai main executable. On-device, the gate bypass let the app reach its UI and setup, but
+  the camera preview remained blank/black and the app sometimes crashed; GPU event reports
+  (`BIF0 page fault`) were produced rather than a new Indigo CPU crash report. The gate still
+  does not add camera hardware or calibration data.
 - **It has only minimal physical-device exposure.** One manual load on a physical iPhone XR
   (iOS 18.3, jailbroken, unsigned install) with one app exposed a `dlsym` interposition
   recursion bug in `ic_uname`, which was fixed by switching pass-through calls to direct

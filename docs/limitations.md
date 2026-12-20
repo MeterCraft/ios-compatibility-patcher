@@ -32,10 +32,40 @@ users do not mistake "patched and structurally valid" for "works on a stock iPho
   unexpected libraries or unsupported formats. It is not a symbol shim framework, not
   Objective-C/Swift ABI conversion for arbitrary symbols, and applies to the main executable
   only (not extensions/frameworks). The rule's symbol names and ABI were verified against
-  Swift 6.1 and the iOS 18.3/18.5 SDK `TipKit.swiftinterface`; the rewritten Bonsai main
-  binary has been diffed and structurally checked, but the patched IPA has **not yet been
-  launched on a physical device**, so runtime success on iOS 18.3 and other missing-symbol
-  issues remain unverified.
+  Swift 6.1 and the iOS 18.3/18.5 SDK `TipKit.swiftinterface`. A rewritten Bonsai candidate
+  was manually installed unsigned (TrollStore Lite) on one jailbroken iPhone XR (iOS 18.3):
+  it launched without the dyld missing-symbol crash and completed setup, then stopped at an
+  app-level unsupported-device screen. Other apps, OS versions and further missing-symbol
+  failures remain unverified.
+- **Device support gate bypass is limited to one known app-level check and does not make
+  unsupported hardware work.** `patches.bypassDeviceSupportGate` (default `false`) locates the
+  exact `LensSpecObjc.isDeviceSupported` Swift symbol in a main arm64/arm64e `MH_EXECUTE`
+  executable, verifies the exact 68-byte arm64 function body and that no outside branch enters
+  its interior, and replaces the 8-byte entry with `mov w0, #1; ret`. It fails closed if the
+  symbol name is present but the symbol table, function body, section or slice does not match
+  the known original. This only skips an app-level eligibility screen (used by Bonsai's launch
+  flow and `CameraAppView.body`); it does not add camera hardware, calibration or embedded
+  camera specifications for unsupported models. In the tested Bonsai build the iPhone XR
+  (iPhone11,8) model is absent from the device-model table and embedded camera-characteristics
+  records, so the camera UI may still fail or misbehave after the gate. On-device behaviour
+  after the bypass is unverified.
+- **Camera device-model fallback is limited to one known app function and does not add XR
+  calibration or hardware support.** `patches.cameraDeviceModelFallback` (default `false`)
+  locates the exact `nextcam::apple::deviceModel()` mangled symbol
+  (`__ZN7nextcam5apple11deviceModelEv`) in a main arm64/arm64e `MH_EXECUTE` executable,
+  verifies the exact 124-byte original function body and that no outside branch enters its
+  interior, and replaces the 8-byte entry with `mov w0, #101; ret`
+  (`DEVICE_MODEL_IPHONE_12_PRO`, enum 101, the oldest embedded model with camera
+  characteristics records). It fails closed if the symbol name is present but the symbol
+  table, function body, section or slice does not match. Runtime spoofing (`iPhone13,3`) was
+  verified on one jailbroken iPhone XR: the app opened its UI and passed setup, but the
+  camera preview was blank/black and the app sometimes crashed; the device produced GPU
+  event reports (`BIF0 page fault`) rather than an Indigo CPU crash report for those attempts.
+  On-device testing with a clean syslog capture: the camera daemon streams and
+  captures a raw still successfully (`err:0`), but Indigo's Metal command buffers
+  abort (`kIOGPUCommandBufferCallbackErrorSubmissionsIgnored`) after a
+  `GPURestartReport`, and the XR freezes/reboots. The fallback does not supply
+  iPhone XR calibration data or an A12-compatible GPU pipeline.
 - **No other binary compatibility work.** Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_*`
   values are not lowered or rewritten. No arbitrary code injection/patching of app logic,
   no symbol shims, no general Objective-C/Swift ABI conversion, no architecture conversion

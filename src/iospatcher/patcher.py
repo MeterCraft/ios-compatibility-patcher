@@ -66,6 +66,8 @@ from .signer import (
     sign_ipa_zsign,
     signing_requested,
 )
+from .camerafallback import apply_camera_device_model_fallback
+from .devicegate import apply_device_support_gate_bypass
 from .swiftcompat import apply_swift_compat_rewrites
 from .util import parse_version, sha256_file
 from .validation import validate_ipa
@@ -426,6 +428,97 @@ def patch_ipa(
             else:
                 rep.info(f"{main_exe_rel}: no known Swift ABI compatibility symbols matched; binary unchanged")
 
+        # ---------------------------------------- device support gate bypass
+        device_gate_report: dict[str, Any] = {
+            "enabled": False,
+            "changed": False,
+            "rules_applied": [],
+            "slices": [],
+        }
+        if profile.patches.bypass_device_support_gate:
+            rep.step("Applying opt-in device support gate bypass")
+            original_main_exe = main.executable_path.read_bytes()
+            try:
+                gate_patched_exe, gate_details = apply_device_support_gate_bypass(original_main_exe)
+            except (UnsupportedBinaryError, MachOError) as exc:
+                raise UnsupportedBinaryError(
+                    f"main executable {main_exe_rel}: device support gate bypass refused: {exc}"
+                ) from exc
+            device_gate_report = {"enabled": True, **gate_details}
+            if gate_patched_exe != original_main_exe:
+                _atomic_write(
+                    main.executable_path,
+                    gate_patched_exe,
+                    stat.S_IMODE(main.executable_path.stat().st_mode),
+                )
+                files_modified.append(main_exe_rel)
+                for sl_detail in gate_details.get("slices", []):
+                    for rule_detail in sl_detail.get("rules", []):
+                        rep.info(
+                            f"{main_exe_rel} ({sl_detail['arch']}): applied device support gate "
+                            f"bypass {rule_detail['rule']} at {rule_detail['address']} "
+                            f"({rule_detail['status']})"
+                        )
+            elif gate_details.get("slices"):
+                for sl_detail in gate_details.get("slices", []):
+                    for rule_detail in sl_detail.get("rules", []):
+                        rep.info(
+                            f"{main_exe_rel} ({sl_detail['arch']}): device support gate bypass "
+                            f"{rule_detail['rule']} at {rule_detail['address']} is already applied; "
+                            "binary unchanged"
+                        )
+            else:
+                rep.info(
+                    f"{main_exe_rel}: no known device support gate symbol matched; binary unchanged"
+                )
+
+        # ----------------------------------- camera device-model fallback
+        camera_fallback_report: dict[str, Any] = {
+            "enabled": False,
+            "changed": False,
+            "rules_applied": [],
+            "slices": [],
+        }
+        if profile.patches.camera_device_model_fallback:
+            rep.step("Applying opt-in camera device-model fallback")
+            original_main_exe = main.executable_path.read_bytes()
+            try:
+                camera_patched_exe, camera_details = apply_camera_device_model_fallback(
+                    original_main_exe
+                )
+            except (UnsupportedBinaryError, MachOError) as exc:
+                raise UnsupportedBinaryError(
+                    f"main executable {main_exe_rel}: camera device-model fallback refused: {exc}"
+                ) from exc
+            camera_fallback_report = {"enabled": True, **camera_details}
+            if camera_patched_exe != original_main_exe:
+                _atomic_write(
+                    main.executable_path,
+                    camera_patched_exe,
+                    stat.S_IMODE(main.executable_path.stat().st_mode),
+                )
+                files_modified.append(main_exe_rel)
+                for sl_detail in camera_details.get("slices", []):
+                    for rule_detail in sl_detail.get("rules", []):
+                        rep.info(
+                            f"{main_exe_rel} ({sl_detail['arch']}): applied camera device-model "
+                            f"fallback {rule_detail['rule']} at {rule_detail['address']} "
+                            f"(enum {rule_detail['model_enum']} {rule_detail['model_name']}, "
+                            f"{rule_detail['status']})"
+                        )
+            elif camera_details.get("slices"):
+                for sl_detail in camera_details.get("slices", []):
+                    for rule_detail in sl_detail.get("rules", []):
+                        rep.info(
+                            f"{main_exe_rel} ({sl_detail['arch']}): camera device-model fallback "
+                            f"{rule_detail['rule']} at {rule_detail['address']} is already applied; "
+                            "binary unchanged"
+                        )
+            else:
+                rep.info(
+                    f"{main_exe_rel}: no known camera device-model symbol matched; binary unchanged"
+                )
+
         # ----------------------------------------------------------- injection
         # Compare Mach-O minimum OS with the (possibly patched) MinimumOSVersion.
         if plist_patches_active and profile.patches.minimum_os_version:
@@ -681,6 +774,8 @@ def patch_ipa(
                 "repack": repack_info,
             },
             "swift_abi_compatibility": swift_compat_report,
+            "device_support_gate_bypass": device_gate_report,
+            "camera_device_model_fallback": camera_fallback_report,
             "signing": outcome_dict,
             "unsigned_backup": str(unsigned_backup) if unsigned_backup else None,
             "validation": validation,
@@ -867,6 +962,24 @@ def format_patch_summary(report: dict[str, Any]) -> str:
     if swift_abi.get("enabled"):
         applied = ", ".join(swift_abi.get("rules_applied") or []) or "none (no matching imports)"
         lines.append(f"  Swift ABI compatibility rewrites: {applied}")
+    gate = report.get("device_support_gate_bypass") or {}
+    if gate.get("enabled"):
+        applied = ", ".join(gate.get("rules_applied") or [])
+        if applied:
+            lines.append(f"  Device support gate bypass: {applied}")
+        elif gate.get("slices"):
+            lines.append("  Device support gate bypass: already applied (unchanged)")
+        else:
+            lines.append("  Device support gate bypass: no matching target (unchanged)")
+    camera = report.get("camera_device_model_fallback") or {}
+    if camera.get("enabled"):
+        applied = ", ".join(camera.get("rules_applied") or [])
+        if applied:
+            lines.append(f"  Camera device-model fallback: {applied}")
+        elif camera.get("slices"):
+            lines.append("  Camera device-model fallback: already applied (unchanged)")
+        else:
+            lines.append("  Camera device-model fallback: no matching target (unchanged)")
     changes = report["changes"]
     total_plist_changes = sum(len(b["info_plist"]["changes"]) for b in changes["bundles"])
     lines.append(

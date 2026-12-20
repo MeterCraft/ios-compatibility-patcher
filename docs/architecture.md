@@ -25,7 +25,8 @@ distinguishable from real installability.
 | `src/iospatcher/runtime.py` | Runtime config keys, `build_runtime_config`, `build_runtime_config_plist`, `validate_runtime_config`, dylib load paths (`dylib_load_path_for`), bundled/override dylib loading (`prebuilt_dylib_bytes`). |
 | `src/iospatcher/signer.py` | External signing adapters: decision logic, preflight, `rcodesign` (bundle then repack), `zsign`, custom `command`; secret redaction. |
 | `src/iospatcher/swiftcompat.py` | Opt-in, narrowly scoped Swift ABI compatibility rewrites for arm64/arm64e `MH_EXECUTE` binaries with `LC_DYLD_CHAINED_FIXUPS` (currently the TipKit `popoverTip` optional-`arrowEdge` overload): chained-fixups import rename, `__stubs`/bind-slot lookup, direct call-site analysis and `w1` setup patching; fails closed on unsupported/ambiguous inputs. |
-| `src/iospatcher/patcher.py` | End-to-end orchestration for `patch` and `sign`: path checks, archive extraction, plist patching, optional Swift ABI rewrites, injection, signing, repack, post-validation, safety checks, reports. |
+| `src/iospatcher/devicegate.py` | Opt-in, narrowly scoped bypass for Project Indigo/Bonsai's app-level `LensSpecObjc.isDeviceSupported` gate: resolves the exact Swift symbol via `LC_SYMTAB`, verifies the exact 68-byte arm64/arm64e `MH_EXECUTE` function body and absence of external branches into its interior, then replaces the 8-byte entry with `mov w0,#1; ret`; fails closed on mismatches and leaves unrelated binaries unchanged. |
+| `src/iospatcher/patcher.py` | End-to-end orchestration for `patch` and `sign`: path checks, archive extraction, plist patching, optional Swift ABI rewrites, optional device-support gate bypass, injection, signing, repack, post-validation, safety checks, reports. |
 | `src/iospatcher/reporter.py` | Progress/verbose/info/warn output to a stream (stderr in the CLI), collected log lines for reports. |
 
 Other directories:
@@ -59,6 +60,15 @@ patch_ipa(input, output, profile, flags)
  ├─ optional Swift ABI compatibility rewrites (if swiftABICompatibility):
  │   main executable only; known rules; in-place import rename + call-site setup,
  │   fail closed on ambiguous/unsupported binaries, leave unrelated binaries unchanged
+ ├─ optional device support gate bypass (if bypassDeviceSupportGate):
+ │   main executable only; exact known Indigo/Bonsai Swift symbol via LC_SYMTAB;
+ │   verify exact original 68-byte arm64/arm64e function body and branch targets;
+ │   replace 8-byte prologue with mov w0,#1; ret; fail closed on mismatch;
+ │   leave unrelated binaries byte-identical
+ ├─ optional camera device-model fallback (if cameraDeviceModelFallback):
+ │   main executable only; exact known nextcam::apple::deviceModel symbol via
+ │   LC_SYMTAB; verify exact 124-byte body; replace entry with mov w0,#101; ret
+ │   (DEVICE_MODEL_IPHONE_12_PRO); fail closed on mismatch; unrelated binaries unchanged
  ├─ injection (if injectCompatibilityLayer && (spoofDevice || spoofSystem)):
  │   write Frameworks/libIOSCompat.dylib (refuse different existing file)
  │   write IOSCompatConfig.plist (binary plist) in main and injected nested bundles

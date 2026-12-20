@@ -38,6 +38,8 @@ _ALLOWED_PATCHES = {
     "relaxRequiredDeviceCapabilities",
     "removeSupportedDevices",
     "swiftABICompatibility",
+    "bypassDeviceSupportGate",
+    "cameraDeviceModelFallback",
 }
 _REQUIRED_PATCHES = {
     "minimumOSVersion",
@@ -119,6 +121,8 @@ class PatchOptions:
     relax_required_device_capabilities: bool = False
     remove_supported_devices: bool = False
     swift_abi_compatibility: bool = False
+    bypass_device_support_gate: bool = False
+    camera_device_model_fallback: bool = False
 
     @property
     def runtime_active(self) -> bool:
@@ -181,6 +185,8 @@ class Profile:
                 "relaxRequiredDeviceCapabilities": self.patches.relax_required_device_capabilities,
                 "removeSupportedDevices": self.patches.remove_supported_devices,
                 "swiftABICompatibility": self.patches.swift_abi_compatibility,
+                "bypassDeviceSupportGate": self.patches.bypass_device_support_gate,
+                "cameraDeviceModelFallback": self.patches.camera_device_model_fallback,
             },
             "signing": signing,
         }
@@ -370,6 +376,8 @@ def validate_profile_dict(raw: Any) -> tuple[Profile | None, list[str], list[str
             relax_required_device_capabilities=patch_values["relaxRequiredDeviceCapabilities"],
             remove_supported_devices=patch_values["removeSupportedDevices"],
             swift_abi_compatibility=patch_values["swiftABICompatibility"],
+            bypass_device_support_gate=patch_values["bypassDeviceSupportGate"],
+            camera_device_model_fallback=patch_values["cameraDeviceModelFallback"],
         ),
         signing=SigningProfile(
             tool=tool,
@@ -478,6 +486,8 @@ def _example_profile_dict() -> dict[str, Any]:
             "relaxRequiredDeviceCapabilities": False,
             "removeSupportedDevices": False,
             "swiftABICompatibility": False,
+            "bypassDeviceSupportGate": False,
+            "cameraDeviceModelFallback": False,
         },
         "signing": {
             "tool": "none",
