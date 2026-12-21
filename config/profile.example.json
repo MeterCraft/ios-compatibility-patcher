@@ -19,7 +19,8 @@
     "removeSupportedDevices": false,
     "swiftABICompatibility": false,
     "bypassDeviceSupportGate": false,
-    "cameraDeviceModelFallback": false
+    "cameraDeviceModelFallback": false,
+    "cameraUILayoutFix": false
   },
   "signing": {
     "tool": "none",

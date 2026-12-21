@@ -40,6 +40,7 @@ _ALLOWED_PATCHES = {
     "swiftABICompatibility",
     "bypassDeviceSupportGate",
     "cameraDeviceModelFallback",
+    "cameraUILayoutFix",
 }
 _REQUIRED_PATCHES = {
     "minimumOSVersion",
@@ -123,6 +124,7 @@ class PatchOptions:
     swift_abi_compatibility: bool = False
     bypass_device_support_gate: bool = False
     camera_device_model_fallback: bool = False
+    camera_ui_layout_fix: bool = False
 
     @property
     def runtime_active(self) -> bool:
@@ -187,6 +189,7 @@ class Profile:
                 "swiftABICompatibility": self.patches.swift_abi_compatibility,
                 "bypassDeviceSupportGate": self.patches.bypass_device_support_gate,
                 "cameraDeviceModelFallback": self.patches.camera_device_model_fallback,
+                "cameraUILayoutFix": self.patches.camera_ui_layout_fix,
             },
             "signing": signing,
         }
@@ -378,6 +381,7 @@ def validate_profile_dict(raw: Any) -> tuple[Profile | None, list[str], list[str
             swift_abi_compatibility=patch_values["swiftABICompatibility"],
             bypass_device_support_gate=patch_values["bypassDeviceSupportGate"],
             camera_device_model_fallback=patch_values["cameraDeviceModelFallback"],
+            camera_ui_layout_fix=patch_values["cameraUILayoutFix"],
         ),
         signing=SigningProfile(
             tool=tool,
@@ -488,6 +492,7 @@ def _example_profile_dict() -> dict[str, Any]:
             "swiftABICompatibility": False,
             "bypassDeviceSupportGate": False,
             "cameraDeviceModelFallback": False,
+            "cameraUILayoutFix": False,
         },
         "signing": {
             "tool": "none",

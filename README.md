@@ -13,8 +13,10 @@ and different iPhone/iPad models by:
 5. optionally bypassing the known Project Indigo/Bonsai app-level device-support gate
    (`patches.bypassDeviceSupportGate`, default `false`) without claiming the device has the
    required camera hardware,
-6. driving an **external** signing workflow (`rcodesign`, `zsign` or a user-supplied command),
-7. validating the result and producing detailed human-readable or JSON reports.
+6. optionally applying known Project Indigo/Bonsai camera-device patches
+   (`patches.cameraDeviceModelFallback`, `patches.cameraUILayoutFix`; default `false`),
+7. driving an **external** signing workflow (`rcodesign`, `zsign` or a user-supplied command),
+8. validating the result and producing detailed human-readable or JSON reports.
 
 > **Status: alpha, research / sideloading tool.** The Python patcher, archive handling, Mach-O
 > editing, signature inspection, external-signer adapters and validation are covered by an
@@ -61,6 +63,7 @@ The tool does **not** and will not:
 | Swift ABI compatibility rewrites (`patches.swiftABICompatibility`) | Implemented for one known rule: the iOS 18.4+ TipKit `popoverTip` optional-`arrowEdge` overload is rewritten to the iOS 18.0–18.3 overload (in-place chained-fixups import rename plus call-site `w1` setup) in a main arm64/arm64e `MH_EXECUTE` binary. Covered by synthetic Mach-O tests and reproduces the expected candidate bytes for Project Indigo/Bonsai's main binary (`com.adobelabs.bonsai_v1.2.1`). Manually verified on one jailbroken iPhone XR (iOS 18.3, unsigned/TrollStore Lite install): the rewritten IPA launched without the dyld missing-symbol crash and completed setup, then reached an app-level unsupported-device screen. Not a general Swift ABI backporter |
 | Device support gate bypass (`patches.bypassDeviceSupportGate`) | Implemented for one known app-level check: Project Indigo/Bonsai's `LensSpecObjc.isDeviceSupported` Swift function in the main executable is verified byte-for-byte (exact 68-byte arm64 body) and its entry is replaced with `mov w0,#1; ret` (8 bytes). Both verified callers (launch flow and `CameraAppView.body`) then pass the eligibility check. Covered by synthetic Mach-O tests; the original Bonsai candidate was verified byte-exact. On-device with runtime spoofing (iPhone13,3), the app opened its UI and passed setup but the camera preview was blank/black with occasional app crashes. This does not add camera hardware, calibration or embedded specifications for unsupported models such as iPhone XR |
 | Camera device-model fallback (`patches.cameraDeviceModelFallback`) | Implemented for Project Indigo/Bonsai's `nextcam::apple::deviceModel()` C++ function: the exact 124-byte body is verified and the entry is replaced with `mov w0,#101; ret` (`DEVICE_MODEL_IPHONE_12_PRO`) in a main arm64/arm64e `MH_EXECUTE` only. Covered by synthetic Mach-O tests and verified byte-exact against the original Bonsai binary. A camera-only alternative to runtime device spoofing; tested on an iPhone XR where the camera daemon captures/delivers a raw still but Indigo's Metal command buffers abort after a GPU restart and the device reboots; it does not add iPhone XR calibration data or make the camera work on mismatched hardware |
+| Camera UI layout fix (`patches.cameraUILayoutFix`) | Implemented for Project Indigo/Bonsai's compact-screen camera layout: four verified instruction sites in `CameraView.body` and `CameraUIView.bottomPane` are changed in place to `nop`, selecting the iPad 3:4 viewfinder geometry, 140 pt bottom panel and 63/77 pt row heights instead of the phone branch's full-width viewfinder and equal 41.5 pt rows. The HUD `MacroModeView` and phone tool buttons stay on the phone branch; camera capture and photo development code are untouched. Covered by synthetic Mach-O tests and verified byte-exact against the original Bonsai binary. On-device verification on iPhone SE (3rd generation) pending |
 | Runtime dylib (`libIOSCompat.dylib`) | Cross-compiled for arm64 iOS (min iOS 12.0); C logic unit-tested on host (121 checks); section layout (`__interpose`, `__mod_init_func`) verified. Loaded once on a physical iPhone XR (iOS 18.3, jailbroken, unsigned install), where a `dlsym` interposition recursion crash in `uname()` was found and replaced with direct `sysctl` syscalls. **Not verified on stock iOS or across device/OS versions** |
 | Actual installation / execution on older iOS hardware | **Not generally tested / not claimed** — only manual observations on one jailbroken iPhone XR (iOS 18.3) with unsigned TrollStore Lite installs, as noted above; unsupported camera hardware is not made compatible |
 
@@ -79,6 +82,8 @@ src/iospatcher/            Python package (stdlib only at runtime; Python >= 3.1
   patcher.py               patch/sign orchestration, report generation
   swiftcompat.py           opt-in known Swift ABI compatibility rewrites (arm64 chained fixups)
   devicegate.py            opt-in known Indigo/Bonsai device-support gate bypass (exact symbol/body)
+  camerafallback.py        opt-in known Indigo/Bonsai camera device-model fallback
+  camerauilayout.py        opt-in known Indigo/Bonsai compact-screen camera UI layout fix
   signer.py                rcodesign / zsign / command adapters
   runtime.py               runtime config plist + load-path helpers
   resources/libIOSCompat.dylib   prebuilt arm64 iOS runtime dylib
@@ -217,7 +222,8 @@ A typical profile (`config/profile.example.json`):
     "removeSupportedDevices": false,
     "swiftABICompatibility": false,
     "bypassDeviceSupportGate": false,
-    "cameraDeviceModelFallback": false
+    "cameraDeviceModelFallback": false,
+    "cameraUILayoutFix": false
   },
   "signing": {
     "tool": "none",
@@ -247,7 +253,8 @@ of problems. Profile format notes:
 - `patches` requires `minimumOSVersion`, `injectCompatibilityLayer`, `spoofDeviceInformation` and
   `spoofSystemVersion`; the remaining keys (`injectIntoExtensions`,
   `relaxRequiredDeviceCapabilities`, `removeSupportedDevices`, `swiftABICompatibility`,
-  `bypassDeviceSupportGate`, `cameraDeviceModelFallback`) default to `false`.
+  `bypassDeviceSupportGate`, `cameraDeviceModelFallback`, `cameraUILayoutFix`) default to
+  `false`.
 - `signing.tool` is one of `none`, `rcodesign`, `zsign`, `command`. Prefer `passwordEnv` over a
   plain-text `password`. Passwords are masked in `config show` and never written to reports.
 
@@ -355,6 +362,17 @@ presence of optional signers. Exits 1 if issues are found.
   camera-characteristics records to `nextcam`; the rest of the app still sees the real device.
   It does **not** provide iPhone XR calibration data or make unsupported camera/GPU hardware
   work.
+- `cameraUILayoutFix` (default `false`) — applies a built-in, fail-closed compact-screen layout
+  fix for Project Indigo/Bonsai's camera UI. Four exact arm64 instruction sites are located by
+  unique 40-byte context fingerprints: the geometry branch in `CameraView.body` and the three
+  row-height selections in `CameraUIView.bottomPane`. All four are changed in place to `nop`,
+  selecting the iPad-style 3:4 centered viewfinder, 140 pt bottom panel and 63 pt/77 pt row
+  heights instead of the phone branch's full-width viewfinder, remaining-space panel and two
+  equal 41.5 pt rows. The HUD `MacroModeView` and the phone-only tool buttons (including Zebra)
+  are deliberately left on the phone branch; camera capture and photo development are untouched.
+  A slice is patched only when all four original contexts (or all four already-patched contexts)
+  match; partial, duplicated or missing contexts are refused. Unrelated binaries are left
+  byte-identical.
 - `injectCompatibilityLayer` — installs `Frameworks/libIOSCompat.dylib`,
   `IOSCompatConfig.plist` and adds an `LC_LOAD_DYLIB` entry to the main executable. It is also
   required for the runtime spoofing flags to have any effect; if both spoof flags are false,

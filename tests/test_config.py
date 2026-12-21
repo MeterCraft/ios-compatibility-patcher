@@ -54,6 +54,7 @@ def test_optional_patch_keys_default_false():
     assert profile.patches.swift_abi_compatibility is False
     assert profile.patches.bypass_device_support_gate is False
     assert profile.patches.camera_device_model_fallback is False
+    assert profile.patches.camera_ui_layout_fix is False
     # Explicit true is honoured.
     raw["patches"]["injectIntoExtensions"] = True
     raw["patches"]["relaxRequiredDeviceCapabilities"] = True
@@ -61,6 +62,7 @@ def test_optional_patch_keys_default_false():
     raw["patches"]["swiftABICompatibility"] = True
     raw["patches"]["bypassDeviceSupportGate"] = True
     raw["patches"]["cameraDeviceModelFallback"] = True
+    raw["patches"]["cameraUILayoutFix"] = True
     profile, errors, _ = validate_profile_dict(raw)
     assert errors == []
     assert profile.patches.inject_into_extensions is True
@@ -69,6 +71,7 @@ def test_optional_patch_keys_default_false():
     assert profile.patches.swift_abi_compatibility is True
     assert profile.patches.bypass_device_support_gate is True
     assert profile.patches.camera_device_model_fallback is True
+    assert profile.patches.camera_ui_layout_fix is True
 
 
 @pytest.mark.parametrize("raw", [[], "x", 5, None])
@@ -202,6 +205,7 @@ def test_minimum_newer_than_version_warns():
         ("swiftABICompatibility", "yes"),
         ("bypassDeviceSupportGate", "yes"),
         ("cameraDeviceModelFallback", "yes"),
+        ("cameraUILayoutFix", "yes"),
     ],
 )
 def test_patch_flags_must_be_booleans(key, value):

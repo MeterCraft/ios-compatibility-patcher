@@ -406,6 +406,49 @@ a missing iOS API:
 - Full case study, sanitized patch summary and checksums:
   <https://github.com/MeterCraft/indigo-bonsai-xr-report>.
 
+## 6.2 iPhone SE (3rd generation) on iOS 26.7.1: camera works, compact-screen UI overlap
+
+- A second test device, an iPhone SE (3rd generation, `iPhone14,6`, board `D49AP`,
+  A15 Bionic, 4 GB RAM) on stock iOS 26.7.1, was patched with a narrower profile: only
+  `bypassDeviceSupportGate` and `cameraDeviceModelFallback` are enabled;
+  `minimumOSVersion` and `swiftABICompatibility` are disabled because iOS 26.7.1 already
+  provides the TipKit symbol and satisfies the app's iOS 18.5 minimum. As with the XR, the
+  SE 3 is absent from Bonsai's device-model table and embedded camera-characteristics data,
+  so the fallback uses `DEVICE_MODEL_IPHONE_12_PRO` (enum 101); there is no SE 3 calibration.
+- After external signing and installation, the app launches, takes photos and develops them
+  successfully (`IDG_20261220_141347_373.jpg`, 3024x4032). This confirms the camera/develop
+  pipeline works on the SE 3 with the narrow patches.
+- The remaining issue is a UI layout overlap at the SE's 375x667 pt screen:
+  - `CameraView.body` phone geometry uses height `min(max(0, H-64), W/0.75) = 500` and
+    full width `375` (H = 647 pt geometry height, W = 375 pt). `bottomPanelHeight`
+    (`0x10008ee08`) is `max(0, (647 - 64) - 500) = 83 pt`.
+  - `CameraUIView.bottomPane` splits the 83 pt panel with the phone row heights
+    `0.5*panel = 41.5 pt` each. The mode row and capture row overlap, and the approximately
+    67.5 pt shutter ring is clipped by the screen bottom.
+  - Decoded `CameraView.body` geometry closure `0x10001d900`: branch at `0x10001d9c8`
+    (`b.ne 0x10001da00`) selects the phone branch; the iPad branch uses
+    `min(max(0, (H-64) - 140), W/0.75)` height and `width = height*0.75`, yielding a
+    332.25x443 pt preview and 140 pt panel on the SE.
+  - Decoded row-height sites in the `bottomPane` getter/closure (`0x10009195c`,
+    `0x100091fb0`, `0x100093cbc`): `0x100092200` and `0x1000922c8` select
+    `isIpad ? min(0.45*panel, 144) : 0.5*panel` and
+    `isIpad ? min(0.55*panel, 120) : 0.5*panel`; `0x100093e04` selects the same
+    `min(0.55*panel, 120)` value for the inner row. On the SE the iPad branches give rows
+    of 63 pt and 77 pt, so the 67.5 pt shutter fits.
+  - Other `isIpad` uses were kept on the phone branch: the HUD check at `0x10009141c`
+    hides `MacroModeView` on iPad, and `CameraUIView.body` at `0x10009d360` calls
+    `BNSAncillaryToolsView.createInitialButtons(isIpad:)` (which omits the Zebra button on
+    iPad). The `isIpad ? 30 : 0` value at `0x100091aa8` is passed through closure
+    `0x100091fb0` into `0x100092494`, but is overwritten by `EdgeInsets.all(10)` before
+    being read, so it is dead and was left unchanged.
+- `patches.cameraUILayoutFix` (default `false`) in `src/iospatcher/camerauilayout.py`
+  locates four unique 40-byte arm64 context fingerprints and changes the instructions at
+  `0x10001d9c8`, `0x100092200`, `0x1000922c8` and `0x100093e04` to `nop`
+  (`0xd503201f`). Only these 16 bytes change relative to the prior SE 3 candidate. The
+  rebuilt unsigned candidate overlaps the old candidate's main binary except for these four
+  instructions; on-device verification of the layout candidate is still pending at the time
+  of writing.
+
 ## 7. Verification status
 
 - The parser, Mach-O injector, ZIP handling, validation, CLI and signing adapters are covered
@@ -429,6 +472,11 @@ a missing iOS API:
   failure and report fields); the exact original 124-byte body and byte diff were verified
   against the real Bonsai main executable at `0x1023da650`. On-device testing of the
   camera-only fallback is still pending.
+- `src/iospatcher/camerauilayout.py` is covered by synthetic arm64/arm64e and fat Mach-O
+  tests (all four sites patched to `nop`, idempotence, unrelated-binary no-op, config opt-in,
+  atomic failure and report fields); the four 40-byte context fingerprints and byte diff
+  were verified against the real Bonsai main executable at `0x10001d9c8`, `0x100092200`,
+  `0x1000922c8` and `0x100093e04`. On-device verification of the layout candidate is pending.
 - `src/iospatcher/devicegate.py` is covered by synthetic arm64/arm64e and fat Mach-O tests
   (exact 8-byte rewrite, idempotence, unrelated-binary no-op, config opt-in, atomic failure
   and report fields); the exact original body and byte diff were verified against the real

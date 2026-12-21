@@ -67,6 +67,7 @@ from .signer import (
     signing_requested,
 )
 from .camerafallback import apply_camera_device_model_fallback
+from .camerauilayout import apply_camera_ui_layout_fix
 from .devicegate import apply_device_support_gate_bypass
 from .swiftcompat import apply_swift_compat_rewrites
 from .util import parse_version, sha256_file
@@ -519,6 +520,52 @@ def patch_ipa(
                     f"{main_exe_rel}: no known camera device-model symbol matched; binary unchanged"
                 )
 
+        # --------------------------------------- camera UI layout fix
+        camera_ui_layout_report: dict[str, Any] = {
+            "enabled": False,
+            "changed": False,
+            "rules_applied": [],
+            "slices": [],
+        }
+        if profile.patches.camera_ui_layout_fix:
+            rep.step("Applying opt-in camera UI layout fix")
+            original_main_exe = main.executable_path.read_bytes()
+            try:
+                layout_patched_exe, layout_details = apply_camera_ui_layout_fix(
+                    original_main_exe
+                )
+            except (UnsupportedBinaryError, MachOError) as exc:
+                raise UnsupportedBinaryError(
+                    f"main executable {main_exe_rel}: camera UI layout fix refused: {exc}"
+                ) from exc
+            camera_ui_layout_report = {"enabled": True, **layout_details}
+            if layout_patched_exe != original_main_exe:
+                _atomic_write(
+                    main.executable_path,
+                    layout_patched_exe,
+                    stat.S_IMODE(main.executable_path.stat().st_mode),
+                )
+                files_modified.append(main_exe_rel)
+                for sl_detail in layout_details.get("slices", []):
+                    for rule_detail in sl_detail.get("rules", []):
+                        rep.info(
+                            f"{main_exe_rel} ({sl_detail['arch']}): applied camera UI layout "
+                            f"fix {rule_detail['rule']} {rule_detail['site']} at "
+                            f"{rule_detail['address']} ({rule_detail['status']})"
+                        )
+            elif layout_details.get("slices"):
+                for sl_detail in layout_details.get("slices", []):
+                    for rule_detail in sl_detail.get("rules", []):
+                        rep.info(
+                            f"{main_exe_rel} ({sl_detail['arch']}): camera UI layout fix "
+                            f"{rule_detail['rule']} {rule_detail['site']} at "
+                            f"{rule_detail['address']} is already applied; binary unchanged"
+                        )
+            else:
+                rep.info(
+                    f"{main_exe_rel}: no known camera UI layout sites matched; binary unchanged"
+                )
+
         # ----------------------------------------------------------- injection
         # Compare Mach-O minimum OS with the (possibly patched) MinimumOSVersion.
         if plist_patches_active and profile.patches.minimum_os_version:
@@ -776,6 +823,7 @@ def patch_ipa(
             "swift_abi_compatibility": swift_compat_report,
             "device_support_gate_bypass": device_gate_report,
             "camera_device_model_fallback": camera_fallback_report,
+            "camera_ui_layout_fix": camera_ui_layout_report,
             "signing": outcome_dict,
             "unsigned_backup": str(unsigned_backup) if unsigned_backup else None,
             "validation": validation,
@@ -980,6 +1028,15 @@ def format_patch_summary(report: dict[str, Any]) -> str:
             lines.append("  Camera device-model fallback: already applied (unchanged)")
         else:
             lines.append("  Camera device-model fallback: no matching target (unchanged)")
+    layout = report.get("camera_ui_layout_fix") or {}
+    if layout.get("enabled"):
+        applied = ", ".join(layout.get("rules_applied") or [])
+        if applied:
+            lines.append(f"  Camera UI layout fix: {applied}")
+        elif layout.get("slices"):
+            lines.append("  Camera UI layout fix: already applied (unchanged)")
+        else:
+            lines.append("  Camera UI layout fix: no matching target (unchanged)")
     changes = report["changes"]
     total_plist_changes = sum(len(b["info_plist"]["changes"]) for b in changes["bundles"])
     lines.append(
