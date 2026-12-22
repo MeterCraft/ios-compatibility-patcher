@@ -63,7 +63,7 @@ The tool does **not** and will not:
 | Swift ABI compatibility rewrites (`patches.swiftABICompatibility`) | Implemented for one known rule: the iOS 18.4+ TipKit `popoverTip` optional-`arrowEdge` overload is rewritten to the iOS 18.0–18.3 overload (in-place chained-fixups import rename plus call-site `w1` setup) in a main arm64/arm64e `MH_EXECUTE` binary. Covered by synthetic Mach-O tests and reproduces the expected candidate bytes for Project Indigo/Bonsai's main binary (`com.adobelabs.bonsai_v1.2.1`). Manually verified on one jailbroken iPhone XR (iOS 18.3, unsigned/TrollStore Lite install): the rewritten IPA launched without the dyld missing-symbol crash and completed setup, then reached an app-level unsupported-device screen. Not a general Swift ABI backporter |
 | Device support gate bypass (`patches.bypassDeviceSupportGate`) | Implemented for one known app-level check: Project Indigo/Bonsai's `LensSpecObjc.isDeviceSupported` Swift function in the main executable is verified byte-for-byte (exact 68-byte arm64 body) and its entry is replaced with `mov w0,#1; ret` (8 bytes). Both verified callers (launch flow and `CameraAppView.body`) then pass the eligibility check. Covered by synthetic Mach-O tests; the original Bonsai candidate was verified byte-exact. On-device with runtime spoofing (iPhone13,3), the app opened its UI and passed setup but the camera preview was blank/black with occasional app crashes. This does not add camera hardware, calibration or embedded specifications for unsupported models such as iPhone XR |
 | Camera device-model fallback (`patches.cameraDeviceModelFallback`) | Implemented for Project Indigo/Bonsai's `nextcam::apple::deviceModel()` C++ function: the exact 124-byte body is verified and the entry is replaced with `mov w0,#101; ret` (`DEVICE_MODEL_IPHONE_12_PRO`) in a main arm64/arm64e `MH_EXECUTE` only. Covered by synthetic Mach-O tests and verified byte-exact against the original Bonsai binary. A camera-only alternative to runtime device spoofing; tested on an iPhone XR where the camera daemon captures/delivers a raw still but Indigo's Metal command buffers abort after a GPU restart and the device reboots; it does not add iPhone XR calibration data or make the camera work on mismatched hardware |
-| Camera UI layout fix (`patches.cameraUILayoutFix`) | Implemented for Project Indigo/Bonsai's compact-screen camera layout: four verified instruction sites in `CameraView.body` and `CameraUIView.bottomPane` are changed in place to `nop`, selecting the iPad 3:4 viewfinder geometry, 140 pt bottom panel and 63/77 pt row heights instead of the phone branch's full-width viewfinder and equal 41.5 pt rows. The HUD `MacroModeView` and phone tool buttons stay on the phone branch; camera capture and photo development code are untouched. Covered by synthetic Mach-O tests and verified byte-exact against the original Bonsai binary. On-device verification on iPhone SE (3rd generation) pending |
+| Camera UI layout fix (`patches.cameraUILayoutFix`) | Implemented for Project Indigo/Bonsai's compact-screen camera layout: the phone viewfinder geometry in `CameraView.body` is kept (full-width 375x500 pt on an SE) and verified as an exact guard; `CameraUIView.bottomPanelHeight`'s `-64.0` reserve is changed to `-7.0` so the bottom panel stays 140 pt, and the three row-height selections in `CameraUIView.bottomPane` are changed in place to `nop` to select the 63/77 pt iPad rows instead of two equal 41.5 pt rows. The bottom panel overlays the lower 57 pt of the preview, leaving a full-width 375x443 pt visible image without the 21.4 pt side borders of the iPad geometry branch. The HUD `MacroModeView` and phone tool buttons stay on the phone branch; camera capture and photo development code are untouched. Covered by synthetic Mach-O tests and verified byte-exact against the original Bonsai binary. On-device verification on iPhone SE (3rd generation): the earlier iPad-geometry candidate fixed row overlap and shutter clipping, and the full-width preview candidate is pending |
 | Runtime dylib (`libIOSCompat.dylib`) | Cross-compiled for arm64 iOS (min iOS 12.0); C logic unit-tested on host (121 checks); section layout (`__interpose`, `__mod_init_func`) verified. Loaded once on a physical iPhone XR (iOS 18.3, jailbroken, unsigned install), where a `dlsym` interposition recursion crash in `uname()` was found and replaced with direct `sysctl` syscalls. **Not verified on stock iOS or across device/OS versions** |
 | Actual installation / execution on older iOS hardware | **Not generally tested / not claimed** — only manual observations on one jailbroken iPhone XR (iOS 18.3) with unsigned TrollStore Lite installs, as noted above; unsupported camera hardware is not made compatible |
 
@@ -363,16 +363,21 @@ presence of optional signers. Exits 1 if issues are found.
   It does **not** provide iPhone XR calibration data or make unsupported camera/GPU hardware
   work.
 - `cameraUILayoutFix` (default `false`) — applies a built-in, fail-closed compact-screen layout
-  fix for Project Indigo/Bonsai's camera UI. Four exact arm64 instruction sites are located by
-  unique 40-byte context fingerprints: the geometry branch in `CameraView.body` and the three
-  row-height selections in `CameraUIView.bottomPane`. All four are changed in place to `nop`,
-  selecting the iPad-style 3:4 centered viewfinder, 140 pt bottom panel and 63 pt/77 pt row
-  heights instead of the phone branch's full-width viewfinder, remaining-space panel and two
-  equal 41.5 pt rows. The HUD `MacroModeView` and the phone-only tool buttons (including Zebra)
-  are deliberately left on the phone branch; camera capture and photo development are untouched.
-  A slice is patched only when all four original contexts (or all four already-patched contexts)
-  match; partial, duplicated or missing contexts are refused. Unrelated binaries are left
-  byte-identical.
+  fix for Project Indigo/Bonsai's camera UI. The phone geometry branch in `CameraView.body`
+  is verified byte-exact as a guard and left unchanged so the viewfinder stays full-width
+  (375x500 pt on an SE). Four exact arm64 instruction sites are located by unique 40-byte
+  context fingerprints: `CameraUIView.bottomPanelHeight`'s `-64.0` reserve is changed to
+  `-7.0` (keeping the 140 pt bottom panel at y=527..667 instead of shrinking it to 83 pt),
+  and the three row-height selections in `CameraUIView.bottomPane` are changed in place to
+  `nop`, selecting the 63 pt/77 pt row heights instead of the phone's two equal 41.5 pt rows.
+  The bottom pane overlaps the lower 57 pt of the preview, leaving a full-width 375x443 pt
+  visible image instead of the earlier iPad-geometry candidate's 332.25x443 pt preview with
+  21.4 pt side borders. The HUD `MacroModeView` and the phone-only tool buttons (including
+  Zebra) are deliberately left on the phone branch; camera capture and photo development are
+  untouched. A slice is patched only when the phone geometry guard and all four rewrite sites
+  match their exact original contexts (or all four rewrite sites already carry the exact
+  patched contexts with the guard untouched); the earlier iPad-geometry layout, partial,
+  duplicated or missing contexts are refused. Unrelated binaries are left byte-identical.
 - `injectCompatibilityLayer` — installs `Frameworks/libIOSCompat.dylib`,
   `IOSCompatConfig.plist` and adds an `LC_LOAD_DYLIB` entry to the main executable. It is also
   required for the runtime spoofing flags to have any effect; if both spoof flags are false,

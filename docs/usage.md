@@ -191,7 +191,7 @@ iospatcher config validate -c my.json  # validate an explicit file
 | `patches.swiftABICompatibility` | no (default `false`) | Apply built-in, narrowly scoped Swift ABI compatibility rewrites to the main executable (currently the TipKit `popoverTip` optional-`arrowEdge` overload; arm64/arm64e `MH_EXECUTE` with chained fixups only; fails closed). |
 | `patches.bypassDeviceSupportGate` | no (default `false`) | Bypass the known Project Indigo/Bonsai app-level device-support gate (`LensSpecObjc.isDeviceSupported`) in the main executable by replacing the exact verified 68-byte arm64/arm64e function prologue with `mov w0,#1; ret`; fails closed on symbol/body mismatch and leaves unrelated binaries unchanged. Does not add hardware support. |
 | `patches.cameraDeviceModelFallback` | no (default `false`) | Replace `nextcam::apple::deviceModel()` entry in the main executable with `mov w0,#101; ret` (`DEVICE_MODEL_IPHONE_12_PRO`) after verifying the exact known 124-byte body, leaving the rest of the app's view of the device unchanged. Fails closed on mismatch. Does not add XR calibration data or hardware support. |
-| `patches.cameraUILayoutFix` | no (default `false`) | Change four verified arm64 instruction sites in Project Indigo/Bonsai's `CameraView.body` and `CameraUIView.bottomPane` to `nop`, selecting the iPad-style 3:4 viewfinder, 140 pt bottom panel and 63/77 pt row heights on compact iPhones. Requires all four 40-byte context fingerprints to match exactly (original or already patched) in a main arm64/arm64e `MH_EXECUTE` slice; fails closed on partial/mismatched contexts and leaves unrelated binaries unchanged. HUD/phone tool buttons and camera capture/development code are untouched. |
+| `patches.cameraUILayoutFix` | no (default `false`) | Keep Project Indigo/Bonsai's phone-branch full-width viewfinder geometry in `CameraView.body` (verified as an exact guard, left unchanged); change `CameraUIView.bottomPanelHeight`'s `-64.0` reserve to `-7.0` so the bottom panel stays 140 pt; and change three verified arm64 row-height instruction sites in `CameraUIView.bottomPane` to `nop`, selecting the 63/77 pt row heights instead of equal 41.5 pt rows. On a 375x667 pt SE the 140 pt panel overlays the lower 57 pt of the 375x500 pt preview, leaving a full-width 375x443 pt visible image. Requires the phone-geometry guard and all four rewrite-site 40-byte context fingerprints to match exactly (original, or all four already patched with the guard original) in a main arm64/arm64e `MH_EXECUTE` slice; refuses the earlier iPad-geometry layout, partial/mismatched contexts and leaves unrelated binaries unchanged. HUD/phone tool buttons and camera capture/development code are untouched. |
 | `signing.tool` | no (default `none`) | `none`, `rcodesign`, `zsign` or `command`. |
 | `signing.binary` | no | Explicit path or name for `rcodesign` / `zsign`; otherwise `PATH` is searched. |
 | `signing.p12` | for `zsign` | PKCS#12 certificate file. Optional for `rcodesign` (omit for ad-hoc signing). |
@@ -326,9 +326,11 @@ iospatcher patch input.ipa -o patched.ipa --force
    binaries are left unchanged and mismatches are refused.
 8. **Optional camera UI layout fix** (only when `cameraUILayoutFix` is true): each arm64/arm64e
    `MH_EXECUTE` slice containing the known Project Indigo/Bonsai camera layout code must match
-   all four unique 40-byte context fingerprints (all original, or all already patched). The
-   geometry branch and three row-height selections are replaced in place with `nop`. Partial,
-   duplicated or missing contexts fail closed; unrelated binaries are left unchanged.
+   the phone-geometry guard and all four unique 40-byte rewrite contexts (all original, or all
+   four already patched with the guard original). The `bottomPanelHeight` reserve is changed
+   from `-64.0` to `-7.0` and the three row-height selections are replaced in place with `nop`,
+   while the phone viewfinder geometry stays untouched. Partial, duplicated, missing or earlier
+   iPad-geometry contexts fail closed; unrelated binaries are left unchanged.
 9. **Runtime injection** (when `injectCompatibilityLayer` and at least one spoof flag are true):
    - `Payload/<App>.app/Frameworks/libIOSCompat.dylib` is added (executable mode `0755`).
    - `Payload/<App>.app/IOSCompatConfig.plist` is written (binary plist, mode `0644`).
@@ -385,8 +387,8 @@ Top-level keys:
 - `camera_device_model_fallback`: `{enabled, changed, rules_applied, slices}` with the
   matched rule, symbol, address, model enum/name and status per slice (`enabled: false` when
   disabled; no-op `changed: false` and empty `slices` when the symbol is absent)
-- `camera_ui_layout_fix`: `{enabled, changed, rules_applied, slices}` with the four layout
-  sites (`site`, `address`, `status`, original/patched instruction bytes) per slice
+- `camera_ui_layout_fix`: `{enabled, changed, rules_applied, slices}` with the four rewrite
+  layout sites (`site`, `address`, `status`, original/patched instruction bytes) per slice
   (`enabled: false` when disabled; no-op `changed: false` and empty `slices` when no known
   context fingerprint is present)
 - `changes`: `{bundles: [...], files_added: [...], files_modified: [...], repack: {...}}`

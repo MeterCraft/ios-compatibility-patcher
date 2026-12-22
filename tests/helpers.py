@@ -798,11 +798,18 @@ def make_camera_ui_layout_macho(
     patched), ``partial`` (two patched, two original) or ``corrupt`` (one
     context altered outside the patched instruction).
     """
-    from iospatcher.camerauilayout import LAYOUT_SITES
+    from iospatcher.camerauilayout import LAYOUT_GUARD_SITES, LAYOUT_SITES
 
     if arch not in ("arm64", "arm64e"):
         raise ValueError(f"unsupported arch: {arch}")
-    if body_variant not in ("valid", "already_patched", "partial", "corrupt"):
+    if body_variant not in (
+        "valid",
+        "already_patched",
+        "partial",
+        "corrupt",
+        "ipad_geometry",
+        "missing_guard",
+    ):
         raise ValueError(f"unknown body_variant: {body_variant}")
 
     cputype = 0x0100000C
@@ -819,13 +826,24 @@ def make_camera_ui_layout_macho(
     linkedit_size = 0x4000
     total_size = text_size + linkedit_size
 
-    context_offsets = [0x00, 0x60, 0xC0, 0x120]
+    guard_offsets = [0x00]
+    context_offsets = [0x60, 0xC0, 0x120, 0x180]
     data = bytearray(total_size)
+    if body_variant != "missing_guard":
+        for guard, rel_offset in zip(LAYOUT_GUARD_SITES, guard_offsets):
+            context = (
+                guard.patched_context
+                if body_variant == "ipad_geometry"
+                else guard.original_context
+            )
+            file_offset = section_off + rel_offset
+            data[file_offset : file_offset + len(context)] = context
+
     sites: list[dict[str, Any]] = []
     for index, (site, rel_offset) in enumerate(zip(LAYOUT_SITES, context_offsets)):
         if body_variant == "already_patched" or (
             body_variant == "partial" and index < 2
-        ):
+        ) or body_variant == "ipad_geometry":
             context = bytearray(site.patched_context)
         else:
             context = bytearray(site.original_context)
@@ -842,6 +860,7 @@ def make_camera_ui_layout_macho(
                 "instruction_vm": section_vm + rel_offset + site.site_offset,
                 "original_context": site.original_context,
                 "patched_context": site.patched_context,
+                "patched_word": site.patched_word,
             }
         )
     if duplicate_context:

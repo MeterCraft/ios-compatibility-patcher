@@ -441,13 +441,25 @@ a missing iOS API:
     iPad). The `isIpad ? 30 : 0` value at `0x100091aa8` is passed through closure
     `0x100091fb0` into `0x100092494`, but is overwritten by `EdgeInsets.all(10)` before
     being read, so it is dead and was left unchanged.
+- The first on-device candidate (iPad geometry + the three iPad row-height branches,
+  `0x10001d9c8` and the three row sites changed to `nop`) fixed the row overlap and shutter
+  clipping on the SE 3, and capture/develop still worked. Its screenshot showed a
+  ~332.25x443 pt centered preview with ~21.4 pt side borders, which the user found too
+  narrow. The follow-up candidate therefore keeps the phone geometry branch
+  (full-width 375x500 pt preview at y=84..584) and makes `CameraUIView.bottomPanelHeight`
+  (`0x10008ee08`) compute `647 - 7 - 500 = 140 pt` instead of `83 pt` by changing the
+  `mov x8,#0xc050000000000000` (`-64.0`) at `0x10008eea4` to `mov x8,#0xc01c000000000000`
+  (`-7.0`, `0xd2f80a08` -> `0xd2f80388`). The 140 pt bottom panel overlays the preview's lower
+  57 pt, leaving a full-width 375x443 pt visible preview with the same HUD/control layout as
+  the tested iPad-row candidate. The phone geometry site is kept as an exact-original guard;
+  the four rewrite sites are `0x10008eea4`, `0x100092200`, `0x1000922c8` and `0x100093e04`.
 - `patches.cameraUILayoutFix` (default `false`) in `src/iospatcher/camerauilayout.py`
-  locates four unique 40-byte arm64 context fingerprints and changes the instructions at
-  `0x10001d9c8`, `0x100092200`, `0x1000922c8` and `0x100093e04` to `nop`
-  (`0xd503201f`). Only these 16 bytes change relative to the prior SE 3 candidate. The
-  rebuilt unsigned candidate overlaps the old candidate's main binary except for these four
-  instructions; on-device verification of the layout candidate is still pending at the time
-  of writing.
+  locates the 40-byte phone-geometry guard context plus the four 40-byte rewrite contexts,
+  requires the guard to be exact original, patches the `-64.0` -> `-7.0` immediate and the
+  three row-height branches to `nop`, and fails closed on partial, mismatched or earlier
+  iPad-geometry layouts. On the current `CameraUIView.bottomPane` implementation, whether the
+  bottom pane's background fully masks the lower 57 pt of the preview is still to be
+  confirmed on device; the rebuilt unsigned candidate's on-device verification is pending.
 
 ## 7. Verification status
 
@@ -473,10 +485,14 @@ a missing iOS API:
   against the real Bonsai main executable at `0x1023da650`. On-device testing of the
   camera-only fallback is still pending.
 - `src/iospatcher/camerauilayout.py` is covered by synthetic arm64/arm64e and fat Mach-O
-  tests (all four sites patched to `nop`, idempotence, unrelated-binary no-op, config opt-in,
-  atomic failure and report fields); the four 40-byte context fingerprints and byte diff
-  were verified against the real Bonsai main executable at `0x10001d9c8`, `0x100092200`,
-  `0x1000922c8` and `0x100093e04`. On-device verification of the layout candidate is pending.
+  tests (guard validation, all four rewrite sites patched, idempotence, unrelated-binary
+  no-op, config opt-in, atomic failure, refusal of the earlier iPad-geometry layout and
+  report fields); the 40-byte context fingerprints and byte diff were verified against the
+  real Bonsai main executable at `0x10001d9c8` (guard), `0x10008eea4`, `0x100092200`,
+  `0x1000922c8` and `0x100093e04`. The earlier iPad-geometry candidate was verified on an
+  iPhone SE (3rd generation) on stock iOS 26.7.1: row overlap and shutter clipping were
+  fixed and capture/develop still worked; the full-width preview candidate's on-device
+  verification is pending.
 - `src/iospatcher/devicegate.py` is covered by synthetic arm64/arm64e and fat Mach-O tests
   (exact 8-byte rewrite, idempotence, unrelated-binary no-op, config opt-in, atomic failure
   and report fields); the exact original body and byte diff were verified against the real

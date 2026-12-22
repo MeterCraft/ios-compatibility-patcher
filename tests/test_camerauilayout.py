@@ -18,6 +18,7 @@ from helpers import (
 from iospatcher.camerauilayout import (
     ARM64_NOP,
     CAMERA_UI_LAYOUT_RULE,
+    LAYOUT_GUARD_SITES,
     LAYOUT_SITES,
     apply_camera_ui_layout_fix,
 )
@@ -39,25 +40,39 @@ def _make_profile(patches: dict | None = None):
 
 
 def test_camera_ui_layout_constants_and_patch_bytes():
+    assert [site.site for site in LAYOUT_GUARD_SITES] == [
+        "camera-view-phone-geometry",
+    ]
+    assert [
+        site.context_vm + site.site_offset for site in LAYOUT_GUARD_SITES
+    ] == [0x10001D9C8]
+    assert [site.original_word for site in LAYOUT_GUARD_SITES] == [0x540001C1]
+    assert all(site.patched_word == ARM64_NOP for site in LAYOUT_GUARD_SITES)
+
     assert [site.site for site in LAYOUT_SITES] == [
-        "camera-view-geometry",
+        "camera-bottom-panel-height",
         "camera-bottom-row-1",
         "camera-bottom-row-2",
         "camera-bottom-inner-row",
     ]
     assert [site.context_vm + site.site_offset for site in LAYOUT_SITES] == [
-        0x10001D9C8,
+        0x10008EEA4,
         0x100092200,
         0x1000922C8,
         0x100093E04,
     ]
     assert [site.original_word for site in LAYOUT_SITES] == [
-        0x540001C1,
+        0xD2F80A08,
         0x1E611C00,
         0x1E611C00,
         0x1E611C00,
     ]
-    assert all(site.patched_word == ARM64_NOP for site in LAYOUT_SITES)
+    assert [site.patched_word for site in LAYOUT_SITES] == [
+        0xD2F80388,
+        ARM64_NOP,
+        ARM64_NOP,
+        ARM64_NOP,
+    ]
     for site in LAYOUT_SITES:
         assert len(site.original_context) == len(site.patched_context) == 40
         differences = {
@@ -67,8 +82,12 @@ def test_camera_ui_layout_constants_and_patch_bytes():
             )
             if a != b
         }
-        assert differences == set(range(site.site_offset, site.site_offset + 4))
-        assert struct.unpack_from("<I", site.patched_context, site.site_offset)[0] == ARM64_NOP
+        assert differences
+        assert differences <= set(range(site.site_offset, site.site_offset + 4))
+        assert (
+            struct.unpack_from("<I", site.patched_context, site.site_offset)[0]
+            == site.patched_word
+        )
 
 
 def test_camera_ui_layout_patches_exactly_four_words_and_is_idempotent():
@@ -96,15 +115,17 @@ def test_camera_ui_layout_patches_exactly_four_words_and_is_idempotent():
         assert rule["original_bytes"] == site["original_context"][
             site["site_offset"] : site["site_offset"] + 4
         ].hex()
-        assert rule["patched_bytes"] == struct.pack("<I", ARM64_NOP).hex()
-        expected_differences |= set(
-            range(site["instruction_offset"], site["instruction_offset"] + 4)
-        )
+        assert rule["patched_bytes"] == struct.pack("<I", site["patched_word"]).hex()
+        for index, (a, b) in enumerate(
+            zip(site["original_context"], site["patched_context"])
+        ):
+            if a != b:
+                expected_differences.add(site["file_offset"] + index)
         assert (
             patched[
                 site["instruction_offset"] : site["instruction_offset"] + 4
             ]
-            == struct.pack("<I", ARM64_NOP)
+            == struct.pack("<I", site["patched_word"])
         )
     assert differences == expected_differences
     assert parse_macho(patched).archs == ["arm64"]
@@ -137,7 +158,7 @@ def test_camera_ui_layout_patches_arm64e_and_fat_slices():
     for sl in parsed_after.slices:
         for site in layout["sites"]:
             off = sl.file_offset + site["instruction_offset"]
-            assert patched[off : off + 4] == struct.pack("<I", ARM64_NOP)
+            assert patched[off : off + 4] == struct.pack("<I", site["patched_word"])
 
 
 def test_camera_ui_layout_noop_for_unrelated_binary():
@@ -158,6 +179,21 @@ def test_camera_ui_layout_noop_for_unrelated_binary():
 )
 def test_camera_ui_layout_fails_closed(kwargs, match):
     binary, _layout = make_camera_ui_layout_macho(**kwargs)
+    snapshot = bytes(binary)
+    with pytest.raises(UnsupportedBinaryError, match=match):
+        apply_camera_ui_layout_fix(binary)
+    assert binary == snapshot
+
+
+@pytest.mark.parametrize(
+    "variant, match",
+    [
+        ("ipad_geometry", "already patched to the iPad geometry branch"),
+        ("missing_guard", "phone geometry guard is missing"),
+    ],
+)
+def test_camera_ui_layout_refuses_unsafe_geometry_state(variant, match):
+    binary, _layout = make_camera_ui_layout_macho(body_variant=variant)
     snapshot = bytes(binary)
     with pytest.raises(UnsupportedBinaryError, match=match):
         apply_camera_ui_layout_fix(binary)
@@ -193,7 +229,7 @@ def test_patch_ipa_camera_ui_layout_is_opt_in_and_deterministic(tmp_path):
     exe = zip_entries(out)[FIXTURE]
     for site in layout["sites"]:
         off = site["instruction_offset"]
-        assert exe[off : off + 4] == struct.pack("<I", ARM64_NOP)
+        assert exe[off : off + 4] == struct.pack("<I", site["patched_word"])
 
     report2 = patch_ipa(ipa, out2, profile)
     assert report2["camera_ui_layout_fix"]["rules_applied"] == [

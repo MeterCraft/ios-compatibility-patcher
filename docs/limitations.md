@@ -66,15 +66,18 @@ users do not mistake "patched and structurally valid" for "works on a stock iPho
   abort (`kIOGPUCommandBufferCallbackErrorSubmissionsIgnored`) after a
   `GPURestartReport`, and the XR freezes/reboots. The fallback does not supply
   iPhone XR calibration data or an A12-compatible GPU pipeline.
-- **Camera UI layout fix is limited to one known app build's four instruction sites and only
-  changes layout geometry.** `patches.cameraUILayoutFix` (default `false`) locates four
-  unique 40-byte arm64 code contexts in a main arm64/arm64e `MH_EXECUTE` slice. If any
-  original context is present, the slice must match all four exact original contexts (or all
-  four exact already-patched contexts); partial, duplicated or altered contexts cause an
-  error and no output is written. Each matched site is replaced with `nop`, selecting the
-  iPad geometry branch in `CameraView.body` and the iPad row-height branches in
-  `CameraUIView.bottomPane`. It does not alter the HUD or phone tool-button branches, camera
-  capture, photo development, the photo pipeline, or hardware support.
+- **Camera UI layout fix is limited to one known app build's four rewrite instructions plus a
+  geometry guard and only changes layout geometry.** `patches.cameraUILayoutFix` (default
+  `false`) locates a unique 40-byte phone-geometry guard context and four unique 40-byte
+  rewrite contexts in a main arm64/arm64e `MH_EXECUTE` slice. The phone geometry branch in
+  `CameraView.body` is left byte-exact original; `CameraUIView.bottomPanelHeight`'s `-64.0`
+  reserve becomes `-7.0`, and the three row-height instructions in `CameraUIView.bottomPane`
+  are replaced with `nop`. If any known context is present, the slice must match all four exact
+  original rewrite contexts with the original guard (or all four exact already-patched rewrite
+  contexts with the original guard); the earlier iPad-geometry layout, partial, duplicated or
+  altered contexts cause an error and no output is written. It does not alter the HUD or phone
+  tool-button branches, camera capture, photo development, the photo pipeline, or hardware
+  support.
 - **No other binary compatibility work.** Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_*`
   values are not lowered or rewritten. No arbitrary code injection/patching of app logic,
   no symbol shims, no general Objective-C/Swift ABI conversion, no architecture conversion

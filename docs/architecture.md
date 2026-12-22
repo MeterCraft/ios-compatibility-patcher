@@ -27,7 +27,7 @@ distinguishable from real installability.
 | `src/iospatcher/swiftcompat.py` | Opt-in, narrowly scoped Swift ABI compatibility rewrites for arm64/arm64e `MH_EXECUTE` binaries with `LC_DYLD_CHAINED_FIXUPS` (currently the TipKit `popoverTip` optional-`arrowEdge` overload): chained-fixups import rename, `__stubs`/bind-slot lookup, direct call-site analysis and `w1` setup patching; fails closed on unsupported/ambiguous inputs. |
 | `src/iospatcher/devicegate.py` | Opt-in, narrowly scoped bypass for Project Indigo/Bonsai's app-level `LensSpecObjc.isDeviceSupported` gate: resolves the exact Swift symbol via `LC_SYMTAB`, verifies the exact 68-byte arm64/arm64e `MH_EXECUTE` function body and absence of external branches into its interior, then replaces the 8-byte entry with `mov w0,#1; ret`; fails closed on mismatches and leaves unrelated binaries unchanged. |
 | `src/iospatcher/camerafallback.py` | Opt-in, narrowly scoped Indigo/Bonsai camera device-model fallback: verifies the exact 124-byte `nextcam::apple::deviceModel()` body via `LC_SYMTAB`, then replaces the entry with `mov w0,#101; ret`; fails closed on mismatch and leaves unrelated binaries unchanged. |
-| `src/iospatcher/camerauilayout.py` | Opt-in, narrowly scoped Indigo/Bonsai compact-screen camera UI layout fix: locates four exact arm64 instruction sites by unique 40-byte context fingerprints in a main arm64/arm64e `MH_EXECUTE` slice, verifies all four original (or all four already-patched) contexts, and replaces each with `nop` to select iPad-style geometry/row heights; fails closed on partial or mismatched contexts and leaves unrelated binaries unchanged. |
+| `src/iospatcher/camerauilayout.py` | Opt-in, narrowly scoped Indigo/Bonsai compact-screen camera UI layout fix: locates a phone-geometry guard plus four exact arm64 instruction sites by unique 40-byte context fingerprints in a main arm64/arm64e `MH_EXECUTE` slice; requires the guard untouched and all four rewrite sites original (or all already patched), changes `bottomPanelHeight` from `-64.0` to `-7.0` and three row-height selections to `nop` to keep the full-width phone viewfinder with 140 pt panel and 63/77 pt rows; fails closed on partial, mismatched or earlier iPad-geometry contexts and leaves unrelated binaries unchanged. |
 | `src/iospatcher/patcher.py` | End-to-end orchestration for `patch` and `sign`: path checks, archive extraction, plist patching, optional Swift ABI rewrites, optional device-support gate bypass, optional camera fallbacks/layout fix, injection, signing, repack, post-validation, safety checks, reports. |
 | `src/iospatcher/reporter.py` | Progress/verbose/info/warn output to a stream (stderr in the CLI), collected log lines for reports. |
 
@@ -72,10 +72,13 @@ patch_ipa(input, output, profile, flags)
  │   LC_SYMTAB; verify exact 124-byte body; replace entry with mov w0,#101; ret
  │   (DEVICE_MODEL_IPHONE_12_PRO); fail closed on mismatch; unrelated binaries unchanged
  ├─ optional camera UI layout fix (if cameraUILayoutFix):
- │   main executable arm64/arm64e MH_EXECUTE only; locate four exact layout sites
- │   by unique 40-byte context fingerprints; require all four original or all four
- │   already-patched contexts; replace each instruction with nop (iPad viewfinder
- │   geometry and 140 pt panel with 63/77 pt rows); fail closed on mismatch;
+ │   main executable arm64/arm64e MH_EXECUTE only; phone-geometry guard in
+ │   CameraView.body must be exact original and is left untouched; locate four
+ │   rewrite sites by unique 40-byte context fingerprints; require all four
+ │   original or all four already-patched contexts; change bottomPanelHeight
+ │   reserve -64.0 -> -7.0 and replace three row-height instructions with nop
+ │   (full-width phone viewfinder, 140 pt panel, 63/77 pt rows); refuse partial,
+ │   mismatched or earlier iPad-geometry layout; fail closed on mismatch;
  │   unrelated binaries unchanged; HUD and phone tool branches untouched
  ├─ injection (if injectCompatibilityLayer && (spoofDevice || spoofSystem)):
  │   write Frameworks/libIOSCompat.dylib (refuse different existing file)
