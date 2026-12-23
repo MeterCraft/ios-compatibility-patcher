@@ -86,8 +86,10 @@ users do not mistake "patched and structurally valid" for "works on a stock iPho
   `height / 4` to `(width + 4) >> 2` and `(height + 4) >> 2`. It prevents the Metal
   descriptor-validation abort on degenerate 1x1 startup frames but does not fix any other
   AE/Metal error, does not alter camera capture, photo development or non-tap AE code, and
-  fails closed on partial, mismatched or duplicate contexts. On-device verification of the
-  tap crash fix is pending.
+  fails closed on partial, mismatched or duplicate contexts. On-device verified on one
+  iPhone SE (3rd generation) on stock iOS 26.7.1: tapping to focus works, nothing crashes
+  anymore, and capture/photo development still work. Other devices, app builds and OS
+  versions are untested.
 - **No other binary compatibility work.** Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_*`
   values are not lowered or rewritten. No arbitrary code injection/patching of app logic,
   no symbol shims, no general Objective-C/Swift ABI conversion, no architecture conversion

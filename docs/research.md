@@ -480,8 +480,10 @@ a missing iOS API:
   fails closed on partial, mismatched or duplicate contexts. Tap focus still runs; degenerate
   frames get a harmless 1x1 mask instead of aborting. A known minor trade-off is that the
   tap-parameter cache can leave that tap with a 1x1 mask until the user taps again. Camera
-  capture, photo development and non-tap AE code are untouched. On-device confirmation with
-  the rebuilt SE 3 candidate is pending.
+  capture, photo development and non-tap AE code are untouched. On-device verification on
+  the iPhone SE 3 (stock iOS 26.7.1) with the rebuilt full-width + tapfix candidate: the
+  owner confirmed that tapping the preview to focus works, nothing crashes anymore, and
+  photo capture and development still work and look good.
 
 ## 7. Verification status
 
@@ -521,7 +523,9 @@ a missing iOS API:
   opt-in, fail-closed refusal of partial/corrupt/duplicate contexts and report fields); the
   12 changed bytes in 4 ranges were verified against the real untouched Bonsai main executable
   at `0x1004b411c..0x1004b412b` and the encodings were checked with `aarch64-linux-gnu-as`/
-  `objdump`. On-device verification of the tap fix is pending.
+  `objdump`. On-device verified on an iPhone SE (3rd generation) on stock iOS 26.7.1: the
+  tap-to-focus crash is gone, tapping to focus works, nothing crashes anymore, and capture
+  and photo development still work.
 - `src/iospatcher/devicegate.py` is covered by synthetic arm64/arm64e and fat Mach-O tests
   (exact 8-byte rewrite, idempotence, unrelated-binary no-op, config opt-in, atomic failure
   and report fields); the exact original body and byte diff were verified against the real
