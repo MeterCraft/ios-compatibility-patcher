@@ -67,6 +67,7 @@ from .signer import (
     signing_requested,
 )
 from .camerafallback import apply_camera_device_model_fallback
+from .cameratapmask import apply_camera_tap_mask_dimension_fix
 from .camerauilayout import apply_camera_ui_layout_fix
 from .devicegate import apply_device_support_gate_bypass
 from .swiftcompat import apply_swift_compat_rewrites
@@ -566,6 +567,53 @@ def patch_ipa(
                     f"{main_exe_rel}: no known camera UI layout sites matched; binary unchanged"
                 )
 
+        # ----------------------------------- camera tap-mask dimensions fix
+        camera_tap_mask_report: dict[str, Any] = {
+            "enabled": False,
+            "changed": False,
+            "rules_applied": [],
+            "slices": [],
+        }
+        if profile.patches.camera_tap_mask_dimension_fix:
+            rep.step("Applying opt-in camera tap-mask dimension fix")
+            original_main_exe = main.executable_path.read_bytes()
+            try:
+                tap_patched_exe, tap_details = apply_camera_tap_mask_dimension_fix(
+                    original_main_exe
+                )
+            except (UnsupportedBinaryError, MachOError) as exc:
+                raise UnsupportedBinaryError(
+                    f"main executable {main_exe_rel}: camera tap-mask dimension fix refused: {exc}"
+                ) from exc
+            camera_tap_mask_report = {"enabled": True, **tap_details}
+            if tap_patched_exe != original_main_exe:
+                _atomic_write(
+                    main.executable_path,
+                    tap_patched_exe,
+                    stat.S_IMODE(main.executable_path.stat().st_mode),
+                )
+                files_modified.append(main_exe_rel)
+                for sl_detail in tap_details.get("slices", []):
+                    for rule_detail in sl_detail.get("rules", []):
+                        rep.info(
+                            f"{main_exe_rel} ({sl_detail['arch']}): applied camera tap-mask "
+                            f"dimension fix {rule_detail['rule']} {rule_detail['site']} at "
+                            f"{rule_detail['address']} ({rule_detail['status']})"
+                        )
+            elif tap_details.get("slices"):
+                for sl_detail in tap_details.get("slices", []):
+                    for rule_detail in sl_detail.get("rules", []):
+                        rep.info(
+                            f"{main_exe_rel} ({sl_detail['arch']}): camera tap-mask dimension "
+                            f"fix {rule_detail['rule']} {rule_detail['site']} at "
+                            f"{rule_detail['address']} is already applied; binary unchanged"
+                        )
+            else:
+                rep.info(
+                    f"{main_exe_rel}: no known camera tap-mask dimension site matched; "
+                    "binary unchanged"
+                )
+
         # ----------------------------------------------------------- injection
         # Compare Mach-O minimum OS with the (possibly patched) MinimumOSVersion.
         if plist_patches_active and profile.patches.minimum_os_version:
@@ -824,6 +872,7 @@ def patch_ipa(
             "device_support_gate_bypass": device_gate_report,
             "camera_device_model_fallback": camera_fallback_report,
             "camera_ui_layout_fix": camera_ui_layout_report,
+            "camera_tap_mask_dimension_fix": camera_tap_mask_report,
             "signing": outcome_dict,
             "unsigned_backup": str(unsigned_backup) if unsigned_backup else None,
             "validation": validation,
@@ -1037,6 +1086,15 @@ def format_patch_summary(report: dict[str, Any]) -> str:
             lines.append("  Camera UI layout fix: already applied (unchanged)")
         else:
             lines.append("  Camera UI layout fix: no matching target (unchanged)")
+    tap_mask = report.get("camera_tap_mask_dimension_fix") or {}
+    if tap_mask.get("enabled"):
+        applied = ", ".join(tap_mask.get("rules_applied") or [])
+        if applied:
+            lines.append(f"  Camera tap-mask dimension fix: {applied}")
+        elif tap_mask.get("slices"):
+            lines.append("  Camera tap-mask dimension fix: already applied (unchanged)")
+        else:
+            lines.append("  Camera tap-mask dimension fix: no matching target (unchanged)")
     changes = report["changes"]
     total_plist_changes = sum(len(b["info_plist"]["changes"]) for b in changes["bundles"])
     lines.append(

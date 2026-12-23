@@ -78,6 +78,16 @@ users do not mistake "patched and structurally valid" for "works on a stock iPho
   altered contexts cause an error and no output is written. It does not alter the HUD or phone
   tool-button branches, camera capture, photo development, the photo pipeline, or hardware
   support.
+- **Camera tap-mask dimension fix is limited to one known app build's four instruction
+  rewrite, and only replaces floor division with a `>= 1` clamp.** `patches.cameraTapMaskDimensionFix`
+  (default `false`) locates one unique 40-byte context fingerprint around
+  `AeGpuBackend::updateTapWeightMask` in a main arm64/arm64e `MH_EXECUTE` slice and rewrites
+  the four instructions computing `tap_weight_mask` dimensions from `width / 4` and
+  `height / 4` to `(width + 4) >> 2` and `(height + 4) >> 2`. It prevents the Metal
+  descriptor-validation abort on degenerate 1x1 startup frames but does not fix any other
+  AE/Metal error, does not alter camera capture, photo development or non-tap AE code, and
+  fails closed on partial, mismatched or duplicate contexts. On-device verification of the
+  tap crash fix is pending.
 - **No other binary compatibility work.** Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_*`
   values are not lowered or rewritten. No arbitrary code injection/patching of app logic,
   no symbol shims, no general Objective-C/Swift ABI conversion, no architecture conversion

@@ -20,7 +20,8 @@
     "swiftABICompatibility": false,
     "bypassDeviceSupportGate": false,
     "cameraDeviceModelFallback": false,
-    "cameraUILayoutFix": false
+    "cameraUILayoutFix": false,
+    "cameraTapMaskDimensionFix": false
   },
   "signing": {
     "tool": "none",

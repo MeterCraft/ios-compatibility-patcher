@@ -28,6 +28,7 @@ distinguishable from real installability.
 | `src/iospatcher/devicegate.py` | Opt-in, narrowly scoped bypass for Project Indigo/Bonsai's app-level `LensSpecObjc.isDeviceSupported` gate: resolves the exact Swift symbol via `LC_SYMTAB`, verifies the exact 68-byte arm64/arm64e `MH_EXECUTE` function body and absence of external branches into its interior, then replaces the 8-byte entry with `mov w0,#1; ret`; fails closed on mismatches and leaves unrelated binaries unchanged. |
 | `src/iospatcher/camerafallback.py` | Opt-in, narrowly scoped Indigo/Bonsai camera device-model fallback: verifies the exact 124-byte `nextcam::apple::deviceModel()` body via `LC_SYMTAB`, then replaces the entry with `mov w0,#101; ret`; fails closed on mismatch and leaves unrelated binaries unchanged. |
 | `src/iospatcher/camerauilayout.py` | Opt-in, narrowly scoped Indigo/Bonsai compact-screen camera UI layout fix: locates a phone-geometry guard plus four exact arm64 instruction sites by unique 40-byte context fingerprints in a main arm64/arm64e `MH_EXECUTE` slice; requires the guard untouched and all four rewrite sites original (or all already patched), changes `bottomPanelHeight` from `-64.0` to `-7.0` and three row-height selections to `nop` to keep the full-width phone viewfinder with 140 pt panel and 63/77 pt rows; fails closed on partial, mismatched or earlier iPad-geometry contexts and leaves unrelated binaries unchanged. |
+| `src/iospatcher/cameratapmask.py` | Opt-in, narrowly scoped Indigo/Bonsai GPU AE tap-mask dimension fix: locates the four arm64 dimension-computation instructions in `AeGpuBackend::updateTapWeightMask` by a unique 40-byte context fingerprint in a main arm64/arm64e `MH_EXECUTE` slice, rewrites `width / 4` and `height / 4` to `(width + 4) >> 2` and `(height + 4) >> 2` so degenerate 1x1 ZSL frames produce a valid 1x1 Metal descriptor instead of a 0x0 abort, verifies idempotence, and fails closed on partial, mismatched or duplicate contexts. |
 | `src/iospatcher/patcher.py` | End-to-end orchestration for `patch` and `sign`: path checks, archive extraction, plist patching, optional Swift ABI rewrites, optional device-support gate bypass, optional camera fallbacks/layout fix, injection, signing, repack, post-validation, safety checks, reports. |
 | `src/iospatcher/reporter.py` | Progress/verbose/info/warn output to a stream (stderr in the CLI), collected log lines for reports. |
 
@@ -80,6 +81,14 @@ patch_ipa(input, output, profile, flags)
  │   (full-width phone viewfinder, 140 pt panel, 63/77 pt rows); refuse partial,
  │   mismatched or earlier iPad-geometry layout; fail closed on mismatch;
  │   unrelated binaries unchanged; HUD and phone tool branches untouched
+ ├─ optional camera tap-mask dimension fix (if cameraTapMaskDimensionFix):
+ │   main executable arm64/arm64e MH_EXECUTE only; locate the four
+ │   updateTapWeightMask dimension-computation instructions by a unique 40-byte
+ │   context fingerprint; require the exact original or exact already-patched
+ │   context; change width/4 and height/4 to (width+4)>>2 and (height+4)>>2 so
+ │   degenerate 1x1 startup ZSL frames yield a valid 1x1 Metal mask descriptor;
+ │   refuse partial, mismatched or duplicate contexts; fail closed on mismatch;
+ │   unrelated binaries unchanged
  ├─ injection (if injectCompatibilityLayer && (spoofDevice || spoofSystem)):
  │   write Frameworks/libIOSCompat.dylib (refuse different existing file)
  │   write IOSCompatConfig.plist (binary plist) in main and injected nested bundles

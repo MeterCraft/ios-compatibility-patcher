@@ -457,9 +457,29 @@ a missing iOS API:
   locates the 40-byte phone-geometry guard context plus the four 40-byte rewrite contexts,
   requires the guard to be exact original, patches the `-64.0` -> `-7.0` immediate and the
   three row-height branches to `nop`, and fails closed on partial, mismatched or earlier
-  iPad-geometry layouts. On the current `CameraUIView.bottomPane` implementation, whether the
-  bottom pane's background fully masks the lower 57 pt of the preview is still to be
-  confirmed on device; the rebuilt unsigned candidate's on-device verification is pending.
+  iPad-geometry layouts. The user confirmed on device that this full-width preview candidate
+  shows a nice, large preview and that photo capture and development still work and look good.
+- The user also reported that tapping the preview to focus still crashes the app. The SE 3
+  crash report `Indigo-2026-12-22-110229.ips` showed `EXC_CRASH`/`SIGABRT` on an AE timer
+  thread inside `nextcam::AeGpuBackend::updateTapWeightMask` -> `recreateTexture2dIfStale` ->
+  `MTLTextureDescriptorInternal validateWithDevice:` -> `abort`. The `tap_weight_mask`
+  texture dimensions are computed as `ae_zsl_frame.width / 4` and `height / 4` (the divisor
+  is the integer `AeConfig` field `4`). On a degenerate startup ZSL frame, `rgbFromRawExtents`
+  min-clamps the frame to 1x1, so `1 / 4` truncates to 0 and Metal aborts validating the 0x0
+  descriptor in `newTextureWithDescriptor:`. No assertion string is present in the `.ips`;
+  the zero dimensions are inferred from the Metal validation stack and the dimension math.
+- `patches.cameraTapMaskDimensionFix` (default `false`) in `src/iospatcher/cameratapmask.py`
+  rewrites the four arm64 dimension-computation instructions at
+  `0x1004b411c..0x1004b412b` from `add x8, x21, #4; lsr x4, x8, #2; add x8, x22, #4;
+  lsr x5, x8, #2` (encodings `0x910012a8 0xd342fd04 0x910012c8 0xd342fd05`) so the mask
+  dimensions are at least 1. The rule is located by a unique 40-byte context fingerprint at
+  `context_vm=0x1004b4110` (site offset 12, length 16; original window
+  `a80ed71a047d4093c80ed81a057d4093`, patched `a812009104fd42d3c812009105fd42d3`) and
+  fails closed on partial, mismatched or duplicate contexts. Tap focus still runs; degenerate
+  frames get a harmless 1x1 mask instead of aborting. A known minor trade-off is that the
+  tap-parameter cache can leave that tap with a 1x1 mask until the user taps again. Camera
+  capture, photo development and non-tap AE code are untouched. On-device confirmation with
+  the rebuilt SE 3 candidate is pending.
 
 ## 7. Verification status
 
@@ -491,8 +511,15 @@ a missing iOS API:
   real Bonsai main executable at `0x10001d9c8` (guard), `0x10008eea4`, `0x100092200`,
   `0x1000922c8` and `0x100093e04`. The earlier iPad-geometry candidate was verified on an
   iPhone SE (3rd generation) on stock iOS 26.7.1: row overlap and shutter clipping were
-  fixed and capture/develop still worked; the full-width preview candidate's on-device
-  verification is pending.
+  fixed and capture/develop still worked; the user then confirmed the full-width preview
+  candidate shows a large preview with capture/develop still working. The reported
+  tap-to-focus crash was diagnosed to the GPU AE tap-weight mask;
+- `src/iospatcher/cameratapmask.py` is covered by synthetic arm64/arm64e and fat Mach-O tests
+  (40-byte context fingerprint, patch bytes, idempotence, unrelated-binary no-op, config
+  opt-in, fail-closed refusal of partial/corrupt/duplicate contexts and report fields); the
+  12 changed bytes in 4 ranges were verified against the real untouched Bonsai main executable
+  at `0x1004b411c..0x1004b412b` and the encodings were checked with `aarch64-linux-gnu-as`/
+  `objdump`. On-device verification of the tap fix is pending.
 - `src/iospatcher/devicegate.py` is covered by synthetic arm64/arm64e and fat Mach-O tests
   (exact 8-byte rewrite, idempotence, unrelated-binary no-op, config opt-in, atomic failure
   and report fields); the exact original body and byte diff were verified against the real

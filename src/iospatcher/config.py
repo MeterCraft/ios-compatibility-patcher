@@ -41,6 +41,7 @@ _ALLOWED_PATCHES = {
     "bypassDeviceSupportGate",
     "cameraDeviceModelFallback",
     "cameraUILayoutFix",
+    "cameraTapMaskDimensionFix",
 }
 _REQUIRED_PATCHES = {
     "minimumOSVersion",
@@ -125,6 +126,7 @@ class PatchOptions:
     bypass_device_support_gate: bool = False
     camera_device_model_fallback: bool = False
     camera_ui_layout_fix: bool = False
+    camera_tap_mask_dimension_fix: bool = False
 
     @property
     def runtime_active(self) -> bool:
@@ -190,6 +192,7 @@ class Profile:
                 "bypassDeviceSupportGate": self.patches.bypass_device_support_gate,
                 "cameraDeviceModelFallback": self.patches.camera_device_model_fallback,
                 "cameraUILayoutFix": self.patches.camera_ui_layout_fix,
+                "cameraTapMaskDimensionFix": self.patches.camera_tap_mask_dimension_fix,
             },
             "signing": signing,
         }
@@ -382,6 +385,7 @@ def validate_profile_dict(raw: Any) -> tuple[Profile | None, list[str], list[str
             bypass_device_support_gate=patch_values["bypassDeviceSupportGate"],
             camera_device_model_fallback=patch_values["cameraDeviceModelFallback"],
             camera_ui_layout_fix=patch_values["cameraUILayoutFix"],
+            camera_tap_mask_dimension_fix=patch_values["cameraTapMaskDimensionFix"],
         ),
         signing=SigningProfile(
             tool=tool,
@@ -493,6 +497,7 @@ def _example_profile_dict() -> dict[str, Any]:
             "bypassDeviceSupportGate": False,
             "cameraDeviceModelFallback": False,
             "cameraUILayoutFix": False,
+            "cameraTapMaskDimensionFix": False,
         },
         "signing": {
             "tool": "none",

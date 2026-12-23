@@ -916,3 +916,130 @@ def make_camera_ui_layout_macho(
         "sites": sites,
     }
     return bytes(data), layout
+
+
+def make_camera_tap_mask_macho(
+    *,
+    arch: str = "arm64",
+    body_variant: str = "valid",
+    duplicate_context: bool = False,
+    filetype: int = 2,
+) -> tuple[bytes, dict[str, Any]]:
+    """Build a small arm64/arm64e Mach-O with the Indigo camera tap-mask site.
+
+    ``body_variant``: ``valid`` (original), ``already_patched`` (patched),
+    ``partial`` (half of the rewrite window patched), ``corrupt`` (one byte of
+    the context outside the rewrite window altered) or
+    ``corrupt_rewrite`` (one byte of the rewrite window altered).
+    """
+    from iospatcher.cameratapmask import TAP_MASK_SITES
+
+    if arch not in ("arm64", "arm64e"):
+        raise ValueError(f"unsupported arch: {arch}")
+    if body_variant not in (
+        "valid",
+        "already_patched",
+        "partial",
+        "corrupt",
+        "corrupt_rewrite",
+    ):
+        raise ValueError(f"unknown body_variant: {body_variant}")
+
+    cputype = 0x0100000C
+    cpusubtype = 2 if arch == "arm64e" else 0
+
+    text_vm = 0x100000000
+    text_off = 0
+    text_size = 0x4000
+    section_vm = 0x100001000
+    section_off = 0x1000
+    section_size = 0x400
+    linkedit_vm = text_vm + text_size
+    linkedit_off = text_size
+    linkedit_size = 0x4000
+    total_size = text_size + linkedit_size
+
+    data = bytearray(total_size)
+    site = TAP_MASK_SITES[0]
+    rel_offset = 0x60
+    context = bytearray(site.original_context)
+    if body_variant == "already_patched":
+        context = bytearray(site.patched_context)
+    elif body_variant == "partial":
+        patched = site.patched_context
+        # Patch the first half of the rewrite window only.
+        half = site.site_length // 2
+        context[site.site_offset : site.site_offset + half] = patched[
+            site.site_offset : site.site_offset + half
+        ]
+    elif body_variant == "corrupt":
+        context[-1] ^= 0xFF
+    elif body_variant == "corrupt_rewrite":
+        context[site.site_offset] ^= 0xFF
+    file_offset = section_off + rel_offset
+    data[file_offset : file_offset + len(context)] = context
+
+    if duplicate_context:
+        duplicate_offset = section_off + 0x200
+        data[duplicate_offset : duplicate_offset + len(site.original_context)] = (
+            site.original_context
+        )
+
+    load_commands = bytearray()
+    load_commands += _segment64_command(b"__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0)
+    load_commands += _segment64_command(
+        b"__TEXT",
+        text_vm,
+        text_size,
+        text_off,
+        text_size,
+        5,
+        5,
+        [(b"__text", section_vm, section_size, section_off, 0x80000400)],
+    )
+    load_commands += _segment64_command(
+        b"__LINKEDIT", linkedit_vm, linkedit_size, linkedit_off, linkedit_size, 1, 1
+    )
+    load_commands += struct.pack(
+        "<IIIIII",
+        0x32,  # LC_BUILD_VERSION
+        24,
+        2,  # iOS
+        (18 << 16) | (5 << 8),
+        (18 << 16) | (5 << 8),
+        0,
+    )
+    ncmds = 4
+    if len(load_commands) > section_off:
+        raise ValueError("fixture load commands exceed header padding")
+
+    header = struct.pack(
+        "<IIIIIIII",
+        0xFEEDFACF,
+        cputype,
+        cpusubtype,
+        filetype,
+        ncmds,
+        len(load_commands),
+        0x00200085,
+        0,
+    )
+    data[0 : len(header)] = header
+    data[32 : 32 + len(load_commands)] = load_commands
+    layout = {
+        "section_vm": section_vm,
+        "section_offset": section_off,
+        "sites": [
+            {
+                "site": site.site,
+                "file_offset": file_offset,
+                "site_offset": site.site_offset,
+                "site_length": site.site_length,
+                "instruction_offset": file_offset + site.site_offset,
+                "instruction_vm": section_vm + rel_offset + site.site_offset,
+                "original_context": site.original_context,
+                "patched_context": site.patched_context,
+            }
+        ],
+    }
+    return bytes(data), layout

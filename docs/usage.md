@@ -154,7 +154,8 @@ iospatcher config validate -c my.json  # validate an explicit file
     "swiftABICompatibility": false,
     "bypassDeviceSupportGate": false,
     "cameraDeviceModelFallback": false,
-    "cameraUILayoutFix": false
+    "cameraUILayoutFix": false,
+    "cameraTapMaskDimensionFix": false
   },
   "signing": {
     "tool": "none",
@@ -192,6 +193,7 @@ iospatcher config validate -c my.json  # validate an explicit file
 | `patches.bypassDeviceSupportGate` | no (default `false`) | Bypass the known Project Indigo/Bonsai app-level device-support gate (`LensSpecObjc.isDeviceSupported`) in the main executable by replacing the exact verified 68-byte arm64/arm64e function prologue with `mov w0,#1; ret`; fails closed on symbol/body mismatch and leaves unrelated binaries unchanged. Does not add hardware support. |
 | `patches.cameraDeviceModelFallback` | no (default `false`) | Replace `nextcam::apple::deviceModel()` entry in the main executable with `mov w0,#101; ret` (`DEVICE_MODEL_IPHONE_12_PRO`) after verifying the exact known 124-byte body, leaving the rest of the app's view of the device unchanged. Fails closed on mismatch. Does not add XR calibration data or hardware support. |
 | `patches.cameraUILayoutFix` | no (default `false`) | Keep Project Indigo/Bonsai's phone-branch full-width viewfinder geometry in `CameraView.body` (verified as an exact guard, left unchanged); change `CameraUIView.bottomPanelHeight`'s `-64.0` reserve to `-7.0` so the bottom panel stays 140 pt; and change three verified arm64 row-height instruction sites in `CameraUIView.bottomPane` to `nop`, selecting the 63/77 pt row heights instead of equal 41.5 pt rows. On a 375x667 pt SE the 140 pt panel overlays the lower 57 pt of the 375x500 pt preview, leaving a full-width 375x443 pt visible image. Requires the phone-geometry guard and all four rewrite-site 40-byte context fingerprints to match exactly (original, or all four already patched with the guard original) in a main arm64/arm64e `MH_EXECUTE` slice; refuses the earlier iPad-geometry layout, partial/mismatched contexts and leaves unrelated binaries unchanged. HUD/phone tool buttons and camera capture/development code are untouched. |
+| `patches.cameraTapMaskDimensionFix` | no (default `false`) | Fix Project Indigo/Bonsai's GPU AE tap-weight-mask crash: in `AeGpuBackend::updateTapWeightMask` the four arm64 instructions computing `tap_weight_mask` dimensions as `ae_zsl_frame.width / 4` and `height / 4` are rewritten to `(width + 4) >> 2` and `(height + 4) >> 2`, so a degenerate 1x1 startup frame yields a valid 1x1 Metal texture descriptor instead of a 0x0 abort. Located by a unique 40-byte context fingerprint in a main arm64/arm64e `MH_EXECUTE` slice; fails closed on partial, mismatched or duplicate contexts and leaves unrelated binaries unchanged. Normal frames keep essentially the same mask; camera capture, photo development and non-tap AE code are untouched. |
 | `signing.tool` | no (default `none`) | `none`, `rcodesign`, `zsign` or `command`. |
 | `signing.binary` | no | Explicit path or name for `rcodesign` / `zsign`; otherwise `PATH` is searched. |
 | `signing.p12` | for `zsign` | PKCS#12 certificate file. Optional for `rcodesign` (omit for ad-hoc signing). |
@@ -331,7 +333,14 @@ iospatcher patch input.ipa -o patched.ipa --force
    from `-64.0` to `-7.0` and the three row-height selections are replaced in place with `nop`,
    while the phone viewfinder geometry stays untouched. Partial, duplicated, missing or earlier
    iPad-geometry contexts fail closed; unrelated binaries are left unchanged.
-9. **Runtime injection** (when `injectCompatibilityLayer` and at least one spoof flag are true):
+9. **Optional camera tap-mask dimension fix** (only when `cameraTapMaskDimensionFix` is true):
+   each arm64/arm64e `MH_EXECUTE` slice containing the known `updateTapWeightMask` context must
+   match the exact unique 40-byte fingerprint (all original, or already carrying the exact patched
+   context). The four instructions computing the `tap_weight_mask` width and height from the ZSL
+   frame extents are changed to `add x8, x21, #4; lsr x4, x8, #2` and
+   `add x8, x22, #4; lsr x5, x8, #2`, clamping the derived mask dimensions to at least 1. Partial,
+   mismatched or duplicate contexts fail closed; unrelated binaries are left unchanged.
+10. **Runtime injection** (when `injectCompatibilityLayer` and at least one spoof flag are true):
    - `Payload/<App>.app/Frameworks/libIOSCompat.dylib` is added (executable mode `0755`).
    - `Payload/<App>.app/IOSCompatConfig.plist` is written (binary plist, mode `0644`).
    - An `LC_LOAD_DYLIB` is added to the main executable with load path
@@ -343,20 +352,20 @@ iospatcher patch input.ipa -o patched.ipa --force
    - Existing `Frameworks/libIOSCompat.dylib` with different bytes is refused rather than
      overwritten. Injection is idempotent: re-patching an already-patched IPA keeps the
      existing load command and identical config/dylib.
-10. **Optional external signing** (see [signing.md](signing.md)). If signing is not requested,
+11. **Optional external signing** (see [signing.md](signing.md)). If signing is not requested,
     the output is written unsigned.
-11. **Deterministic repacking** preserves original ZIP entry order and metadata (timestamps,
+12. **Deterministic repacking** preserves original ZIP entry order and metadata (timestamps,
     compression method, attributes, creator system) for existing entries; new entries get a
     fixed timestamp (`SOURCE_DATE_EPOCH` if set, otherwise 1980-01-01 00:00:00) and fixed
     permissions; the archive comment is preserved. Existing entries are written in their
     original order with their original metadata (the compressed bytes are regenerated by the
     same deterministic zlib writer, so two runs with the same Python/zlib version produce
     identical IPAs).
-12. **Post-patch validation** runs the same checks as `iospatcher validate`. For unsigned
+13. **Post-patch validation** runs the same checks as `iospatcher validate`. For unsigned
     output, structural errors fail the run and are removed; stale signatures from previously
     signed inputs are reported as warnings. For signed output, any validation error removes the
     output.
-13. **Input immutability check**: the input SHA-256 is computed before and after; a mismatch
+14. **Input immutability check**: the input SHA-256 is computed before and after; a mismatch
     fails the run and removes the output. The final output is published atomically
     (`temp file` in the destination directory + `os.replace`), so failures never leave a partial
     output file.
@@ -391,6 +400,9 @@ Top-level keys:
   layout sites (`site`, `address`, `status`, original/patched instruction bytes) per slice
   (`enabled: false` when disabled; no-op `changed: false` and empty `slices` when no known
   context fingerprint is present)
+- `camera_tap_mask_dimension_fix`: `{enabled, changed, rules_applied, slices}` with the matched
+  rule, site, address and status per slice (`enabled: false` when disabled; no-op `changed: false`
+  and empty `slices` when no known context fingerprint is present)
 - `changes`: `{bundles: [...], files_added: [...], files_modified: [...], repack: {...}}`
   where each bundle entry records kind, platform, Info.plist changes,
   `runtime_config_installed` and `loaded_into_executable` slice results. A main executable
