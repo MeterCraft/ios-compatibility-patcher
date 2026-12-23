@@ -470,9 +470,11 @@ a missing iOS API:
   the zero dimensions are inferred from the Metal validation stack and the dimension math.
 - `patches.cameraTapMaskDimensionFix` (default `false`) in `src/iospatcher/cameratapmask.py`
   rewrites the four arm64 dimension-computation instructions at
-  `0x1004b411c..0x1004b412b` from `add x8, x21, #4; lsr x4, x8, #2; add x8, x22, #4;
-  lsr x5, x8, #2` (encodings `0x910012a8 0xd342fd04 0x910012c8 0xd342fd05`) so the mask
-  dimensions are at least 1. The rule is located by a unique 40-byte context fingerprint at
+  `0x1004b411c..0x1004b412b` from `sdiv w8, w21, w23; sxtw x4, w8; sdiv w8, w22, w24;
+  sxtw x5, w8` (instruction words `0x1ad70ea8 0x93407d04 0x1ad80ec8 0x93407d05`) to
+  `add x8, x21, #4; lsr x4, x8, #2; add x8, x22, #4; lsr x5, x8, #2` (words
+  `0x910012a8 0xd342fd04 0x910012c8 0xd342fd05`) so the mask dimensions are at least 1. The
+  rule is located by a unique 40-byte context fingerprint at
   `context_vm=0x1004b4110` (site offset 12, length 16; original window
   `a80ed71a047d4093c80ed81a057d4093`, patched `a812009104fd42d3c812009105fd42d3`) and
   fails closed on partial, mismatched or duplicate contexts. Tap focus still runs; degenerate

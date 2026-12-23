@@ -19,19 +19,25 @@ on the zero-sized descriptor inside ``newTextureWithDescriptor:``.
 
 This module applies one narrowly scoped, fail-closed rewrite of the four
 dimension-computation instructions when ``patches.cameraTapMaskDimensionFix``
-is enabled::
+is enabled.  The original sequence is::
+
+    sdiv w8, w21, w23         ; width / divisor (4)
+    sxtw x4, w8               ; width argument
+    sdiv w8, w22, w24         ; height / divisor (4)
+    sxtw x5, w8               ; height argument
+
+and is replaced with::
 
     add x8, x21, #4          ; width + 4
-    lsr x4, x8, #2           ; >= 1, ~width / 4
+    lsr x4, x8, #2           ; >= 1, floor(width / 4) + 1
     add x8, x22, #4          ; height + 4
-    lsr x5, x8, #2           ; >= 1, ~height / 4
+    lsr x5, x8, #2           ; >= 1, floor(height / 4) + 1
 
-The resulting mask is at least 1x1 pixel (one pixel larger than a plain floor
-division only when the source dimension is a multiple of four), so the Metal
-descriptor is always valid.  Normal full-resolution frames keep essentially
-the same tap mask; degenerate startup frames get a harmless 1x1 mask instead
-of an abort.  No camera capture, photo development or non-tap AE code is
-touched.
+The resulting mask dimensions are at least 1x1 (each is one pixel larger than
+a plain floor division), so the Metal descriptor is always valid.  Normal
+full-resolution frames have a mask one pixel larger in each dimension;
+degenerate startup frames get a harmless 1x1 mask instead of an abort.  No
+camera capture, photo development or non-tap AE code is touched.
 
 The site is located by a unique 40-byte context fingerprint.  A slice is
 patched only when all 40 bytes match the exact original context (or already
