@@ -30,7 +30,7 @@ and different iPhone/iPad models by:
 > **Project Indigo/Bonsai case study:** the full iPhone XR investigation (what the opt-in
 > Indigo/Bonsai patches change, live-syslog GPU/Metal findings, and why the camera still
 > cannot work on that hardware) is in
-> [MeterCraft/indigo-bonsai-xr-report](https://github.com/MeterCraft/indigo-bonsai-xr-report).
+> [MeterCraft/indigo-bonsai-report](https://github.com/MeterCraft/indigo-bonsai-report).
 
 ## What this tool is and is not
 

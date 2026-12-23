@@ -404,7 +404,7 @@ a missing iOS API:
   after real camera frames began streaming, and the device then rebooted. Thus the failure
   arises from the camera/Metal/GPU pipeline on the A12, not from device spoofing.
 - Full case study, sanitized patch summary and checksums:
-  <https://github.com/MeterCraft/indigo-bonsai-xr-report>.
+  <https://github.com/MeterCraft/indigo-bonsai-report>.
 
 ## 6.2 iPhone SE (3rd generation) on iOS 26.7.1: camera works, compact-screen UI overlap
 
